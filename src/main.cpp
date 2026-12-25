@@ -31,26 +31,26 @@
 // Mitsubishi Outlander PHEV (Thailand Spec: GG3W 2.4L 4B12, 13.8 kWh)
 // Factory nominal HV battery capacity = 46.0 Ah (80 cells, ~300V nominal)
 // ============================================================================
-#define OUTLANDER_TH_NOMINAL_AH  46.0f
-#define OUTLANDER_TH_MAX_RPM     6000  // 4B12 2.4L MIVEC Atkinson cycle
-#define OUTLANDER_TH_PARALLEL_KMH 65   // Clutch lockup threshold (~65 km/h)
+#define OUTLANDER_TH_NOMINAL_AH   46.0f
+#define OUTLANDER_TH_MAX_RPM      6000
+#define OUTLANDER_TH_PARALLEL_KMH 65
 
 // ============================================================================
 // UI Palette (RGB565 Dark Automotive Theme)
 // ============================================================================
-#define COL_BG          0x0841  // Deep dark navy-black
-#define COL_HEADER      0x10A3  // Slate header bar
-#define COL_CARD        0x10C4  // Card background
-#define COL_CARD_BORDER 0x2987  // Subtle steel border
-#define COL_TEXT_MAIN   0xFFFF  // Crisp white
-#define COL_TEXT_DIM    0x8C71  // Muted cool gray
-#define COL_CYAN        0x07FF  // EV / Accent cyan
-#define COL_GREEN       0x07E8  // Emerald green (EV / Healthy)
-#define COL_AMBER       0xFD20  // Warning / Hybrid amber
-#define COL_RED         0xF862  // Alert red
-#define COL_BLUE        0x3C9F  // Cold / BT blue
-#define COL_PURPLE      0xB2BF  // Parallel hybrid accent
-#define COL_BAR_BG      0x2125  // Inactive gauge bar segment
+#define COL_BG          0x0841
+#define COL_HEADER      0x10A3
+#define COL_CARD        0x10C4
+#define COL_CARD_BORDER 0x2987
+#define COL_TEXT_MAIN   0xFFFF
+#define COL_TEXT_DIM    0x8C71
+#define COL_CYAN        0x07FF
+#define COL_GREEN       0x07E8
+#define COL_AMBER       0xFD20
+#define COL_RED         0xF862
+#define COL_BLUE        0x3C9F
+#define COL_PURPLE      0xB2BF
+#define COL_BAR_BG      0x2125
 
 // ============================================================================
 // Shared OBD-II + Mitsubishi BMU Telemetry State
@@ -60,23 +60,26 @@ enum BtState : uint8_t {
   BT_SCANNING,
   BT_CONNECTING,
   BT_INIT_ELM,
+  BT_NO_ECU,
   BT_CONNECTED,
   BT_ERROR
 };
 
-enum PageMode : uint8_t {
-  PAGE_DRIVE = 0,   // Page 1: Speed, RPM, Coolant, 12V Batt, Intake, Eng Load + EV SOC badge
-  PAGE_PHEV  = 1    // Page 2: HV SOC, HV Pack V, SOH/Ah, HV Bat Temp, Cell Diff mV, Fan/Motor Temp
+enum ScreenView : uint8_t {
+  VIEW_DRIVE    = 0,
+  VIEW_PHEV     = 1,
+  VIEW_SETTINGS = 2,
+  VIEW_DIAG     = 3
 };
 
 struct ObdData {
   // Standard OBD-II (Engine ECU 7E0/7DF)
-  int   speedKmh      = 0;      // PID 010D (km/h)
-  int   rpm           = 0;      // PID 010C (RPM)
-  int   coolantC      = 0;      // PID 0105 (C)
-  float battery12V    = 0.0f;   // ATRV or PID 0142 (V)
-  int   intakeC       = 0;      // PID 010F (C)
-  int   engineLoad    = 0;      // PID 0104 (%)
+  int   speedKmh      = 0;
+  int   rpm           = 0;
+  int   coolantC      = 0;
+  float battery12V    = 0.0f;
+  int   intakeC       = 0;
+  int   engineLoad    = 0;
   bool  hasSpeed      = false;
   bool  hasRpm        = false;
   bool  hasCoolant    = false;
@@ -85,27 +88,36 @@ struct ObdData {
   bool  hasLoad       = false;
 
   // Mitsubishi Outlander PHEV BMU (CAN 0x761 -> 0x762, PID 2101)
-  float hvSocReal     = 0.0f;   // d[0]*0.5 - 5 (%)
-  float hvSocDisp     = 0.0f;   // d[1]*0.5 - 5 (%)
-  float hvPackV       = 0.0f;   // uint16(d[8..9]) / 10.0 (V)
-  float hvCapAh       = 0.0f;   // uint16(d[27..28]) / 10.0 (Ah, 46.0 Ah new)
-  float hvRemAh       = 0.0f;   // uint16(d[29..30]) / 10.0 (Ah)
-  float hvSohPct      = 0.0f;   // hvCapAh / 46.0 * 100 (%)
-  int   hvTempMaxC    = 0;      // d[10] - 50 (C)
-  int   hvTempMinC    = 0;      // d[12] - 50 (C)
-  int   cellDiffMv    = 0;      // uint16(d[33..34]) or (maxV - minV) (mV)
-  float cellMaxV      = 0.0f;   // uint16(d[2..3]) / 1000.0 (V)
-  float cellMinV      = 0.0f;   // uint16(d[5..6]) / 1000.0 (V)
-  int   batFanPct     = 0;      // d[39] (%)
+  float hvSocReal     = 0.0f;
+  float hvSocDisp     = 0.0f;
+  float hvPackV       = 0.0f;
+  float hvCapAh       = 0.0f;
+  float hvRemAh       = 0.0f;
+  float hvSohPct      = 0.0f;
+  int   hvTempMaxC    = 0;
+  int   hvTempMinC    = 0;
+  int   cellDiffMv    = 0;
+  float cellMaxV      = 0.0f;
+  float cellMinV      = 0.0f;
+  int   batFanPct     = 0;
   bool  hasBmu        = false;
 
-  // Front/Rear Electric Motor Coolant Temp (CAN 0x755->0x756 / 0x753->0x754, 2101)
-  int   fMotTempC     = 0;      // d[4] - 40 (C)
-  int   rMotTempC     = 0;      // d[4] - 40 (C)
+  // Front/Rear Electric Motor Coolant Temp (CAN 0x755->0x756 / 0x753->0x754)
+  int   fMotTempC     = 0;
+  int   rMotTempC     = 0;
   bool  hasMotorTemp  = false;
 
-  BtState btState     = BT_IDLE;
-  char    btStatus[28] = "STARTING...";
+  // Diagnostic snapshots (visible in CFG -> OBD DIAG)
+  char  diagElmVer[32]  = "-";
+  char  diagProto[32]   = "-";
+  char  diagAtrv[24]    = "-";
+  char  diagStd[36]     = "-";
+  char  diagBmu[44]     = "-";
+  int   diagBmuBytes    = 0;
+  char  diagMot[36]     = "-";
+
+  BtState btState       = BT_IDLE;
+  char    btStatus[28]  = "STARTING...";
   uint32_t lastUpdateMs = 0;
 };
 
@@ -126,12 +138,12 @@ portMUX_TYPE dataMux = portMUX_INITIALIZER_UNLOCKED;
 ObdData gObd;
 
 // Persistent & Runtime Settings
-volatile bool gDemoMode       = true;
-volatile bool gForceReconnect = false;
-volatile uint8_t gPage        = PAGE_DRIVE;
-uint8_t gRotation             = 1;     // 1 or 3 (landscape)
-bool    gInvertColor          = false;
-bool    gSettingsOpen         = false;
+volatile bool    gDemoMode       = true;
+volatile bool    gForceReconnect = false;
+volatile uint8_t gView           = VIEW_DRIVE;
+uint8_t          gLastMainPage   = VIEW_DRIVE;
+uint8_t          gRotation       = 1;
+bool             gInvertColor    = false;
 
 // Cached UI state to avoid unnecessary redraws
 int     prevTopBarVal = -999;
@@ -145,7 +157,7 @@ int     prevHeaderSig = -9999;
 String  prevStatusTxt = "";
 
 // ============================================================================
-// Helper: RGB LED Control (Active LOW)
+// Helpers
 // ============================================================================
 void setRgbLed(bool r, bool g, bool b) {
   digitalWrite(RGB_R_PIN, r ? LOW : HIGH);
@@ -161,6 +173,25 @@ void setBtStatus(BtState st, const char* msg) {
   portEXIT_CRITICAL(&dataMux);
 }
 
+void saveDiagField(char* dst, size_t dstSize, const String& raw) {
+  String clean;
+  clean.reserve(dstSize);
+  for (size_t i = 0; i < raw.length() && clean.length() < dstSize - 1; i++) {
+    char c = raw[i];
+    if (c == '\r' || c == '\n') {
+      if (clean.length() > 0 && clean[clean.length() - 1] != ' ') clean += ' ';
+    } else if (c >= 32 && c <= 126) {
+      clean += c;
+    }
+  }
+  clean.trim();
+  if (clean.length() == 0) clean = "(empty)";
+  portENTER_CRITICAL(&dataMux);
+  strncpy(dst, clean.c_str(), dstSize - 1);
+  dst[dstSize - 1] = '\0';
+  portEXIT_CRITICAL(&dataMux);
+}
+
 ObdData readObdSnapshot() {
   ObdData snap;
   portENTER_CRITICAL(&dataMux);
@@ -170,9 +201,9 @@ ObdData readObdSnapshot() {
 }
 
 // ============================================================================
-// ELM327 Low-Level Command & ISO-TP Multi-Frame Parser
+// ELM327 Low-Level Command & Multi-Format ISO-TP Parser
 // ============================================================================
-String sendElmCommand(const char* cmd, uint32_t timeoutMs = 950) {
+String sendElmCommand(const char* cmd, uint32_t timeoutMs = 1000) {
   while (SerialBT.available()) {
     SerialBT.read();
   }
@@ -180,7 +211,7 @@ String sendElmCommand(const char* cmd, uint32_t timeoutMs = 950) {
   SerialBT.print('\r');
 
   String resp;
-  resp.reserve(256);
+  resp.reserve(320);
   uint32_t start = millis();
 
   while (millis() - start < timeoutMs) {
@@ -208,15 +239,19 @@ int hexNibble(char c) {
   return -1;
 }
 
-// Assemble ELM327 ISO-TP multi-frame or single-frame hex payload after marker (e.g. "410C" or "6101")
+// Handles all common ELM327 response formats:
+// 1. Standard single-frame: "410D3C" or "41 0D 3C"
+// 2. Indexed ISO-TP multi-frame (ATCAF1, ATH0): "03A\r0:6101...\r1:...\r2:..."
+// 3. Raw ISO-TP multi-frame (clones ignoring ATCAF1): "103A6101...\r21...\r22..."
+// 4. Header-prefixed frames (e.g. "762103A6101..." / "76221...")
 int extractIsoTpPayload(const String& raw, const char* marker, uint8_t* outBuf, int maxOut) {
   String flat;
   flat.reserve(raw.length());
 
-  // Split by CR/LF; if a line has "N:" (ISO-TP formatted line), skip the prefix before ':'
   int start = 0;
   int len = raw.length();
-  bool sawIndexedLine = false;
+  bool sawIndexed = false;
+  bool sawRawFirstFrame = false;
 
   while (start < len) {
     int end = start;
@@ -229,25 +264,56 @@ int extractIsoTpPayload(const String& raw, const char* marker, uint8_t* outBuf, 
     if (line.length() == 0) continue;
     String up = line;
     up.toUpperCase();
-    if (up.indexOf("SEARCH") >= 0 || up.indexOf("NO DATA") >= 0 || up.indexOf("ERROR") >= 0 || up.indexOf("STOPPED") >= 0) {
+
+    if (up.indexOf("SEARCH") >= 0 || up.indexOf("NO DATA") >= 0 ||
+        up.indexOf("ERROR") >= 0  || up.indexOf("STOPPED") >= 0 ||
+        up.indexOf("UNABLE") >= 0 || up == "?" || up == "OK") {
       continue;
     }
 
+    // Format A: ELM327 indexed multi-frame "0:6101..." / "1:..."
     int colonIdx = up.indexOf(':');
     if (colonIdx >= 0 && colonIdx <= 2) {
-      sawIndexedLine = true;
+      sawIndexed = true;
       for (int i = colonIdx + 1; i < (int)up.length(); i++) {
         if (isxdigit((unsigned char)up[i])) flat += up[i];
       }
-    } else if (!sawIndexedLine) {
-      // Skip pure 3-hex-digit ISO-TP byte-count header line (e.g. "03A")
-      if (up.length() == 3 && isxdigit((unsigned char)up[0]) &&
-          isxdigit((unsigned char)up[1]) && isxdigit((unsigned char)up[2])) {
+      continue;
+    }
+
+    // Collect pure hex digits from this line
+    String hexLine;
+    hexLine.reserve(up.length());
+    for (int i = 0; i < (int)up.length(); i++) {
+      if (isxdigit((unsigned char)up[i])) hexLine += up[i];
+    }
+    if (hexLine.length() == 0) continue;
+
+    // Skip ELM327 total-length line like "03A" or "036"
+    if (hexLine.length() == 3) continue;
+
+    // Strip optional 3-char CAN ID prefix if odd-length (e.g., 762 + 16 hex = 19 chars)
+    if ((hexLine.length() % 2 == 1) && hexLine.length() >= 7) {
+      hexLine = hexLine.substring(3);
+    }
+
+    // Format B: Raw ISO-TP First Frame "10 xx 61 01 ..." + Consecutive Frames "21 ..." "22 ..."
+    if (!sawIndexed) {
+      if (!sawRawFirstFrame && hexLine.length() >= 8 && hexLine[0] == '1' && hexLine.indexOf(marker) == 4) {
+        sawRawFirstFrame = true;
+        flat += hexLine.substring(4);  // skip 2-byte PCI (10 LL)
         continue;
       }
-      for (int i = 0; i < (int)up.length(); i++) {
-        if (isxdigit((unsigned char)up[i])) flat += up[i];
+      if (sawRawFirstFrame && hexLine.length() >= 4 && hexLine[0] == '2') {
+        flat += hexLine.substring(2);  // skip 1-byte PCI (21, 22, ..., 2F, 20)
+        continue;
       }
+      // Single-frame raw PCI (e.g., "04 41 0C 1A F8" where byte 0 is length 01..07)
+      if (hexLine.length() >= 6 && hexLine[0] == '0' && hexLine.indexOf(marker) == 2) {
+        flat += hexLine.substring(2);
+        continue;
+      }
+      flat += hexLine;
     }
   }
 
@@ -288,41 +354,48 @@ bool parseVoltageText(const String& raw, float& outV) {
 // ============================================================================
 // Mitsubishi Outlander PHEV (GG3W) CAN Session Helpers
 // ============================================================================
+bool gUseManualFc = true;
+
 void selectStandardObdHeader() {
-  sendElmCommand("ATCRA", 300);      // Clear receive filter
-  sendElmCommand("ATFCSM0", 300);    // Auto flow control
-  sendElmCommand("ATSH7DF", 300);    // Standard OBD-II functional broadcast
+  sendElmCommand("ATCRA", 250);
+  sendElmCommand("ATFCSM0", 250);
+  sendElmCommand("ATSH7DF", 250);
 }
 
-bool pollOutlanderBmu() {
-  // Switch to Mitsubishi BMU (0x761 TX -> 0x762 RX) with ISO-TP flow control
-  sendElmCommand("ATSH761", 350);
-  sendElmCommand("ATCRA762", 350);
-  sendElmCommand("ATFCSH761", 350);
-  sendElmCommand("ATFCSD300000", 350);
-  sendElmCommand("ATFCSM1", 350);
+bool decodeBmu2101(const uint8_t* d, int n) {
+  if (n < 14) return false;
 
-  String r = sendElmCommand("2101", 1400);
-
-  // Always restore standard OBD-II header immediately afterward
-  selectStandardObdHeader();
-
-  uint8_t d[64];
-  int n = extractIsoTpPayload(r, "6101", d, sizeof(d));
-  if (n < 31) {
-    return false;
-  }
-
-  // Decode verified Mitsubishi Outlander PHEV GG3W BMU 2101 payload
   float socReal = constrain(d[0] * 0.5f - 5.0f, 0.0f, 100.0f);
   float socDisp = constrain(d[1] * 0.5f - 5.0f, 0.0f, 100.0f);
   float cMaxV   = ((uint16_t)d[2] << 8 | d[3]) / 1000.0f;
   float cMinV   = ((uint16_t)d[5] << 8 | d[6]) / 1000.0f;
   float packV   = ((uint16_t)d[8] << 8 | d[9]) / 10.0f;
-  int   tMaxC   = (int)d[10] - 50;
-  int   tMinC   = (int)d[12] - 50;
-  float capAh   = ((uint16_t)d[27] << 8 | d[28]) / 10.0f;
-  float remAh   = ((uint16_t)d[29] << 8 | d[30]) / 10.0f;
+
+  // Fallback pack voltage from 80-cell average if d[8..9] is not pack voltage on this BMU revision
+  if (packV < 180.0f || packV > 420.0f) {
+    if (cMaxV >= 2.5f && cMaxV <= 4.5f && cMinV >= 2.5f && cMinV <= 4.5f) {
+      packV = ((cMaxV + cMinV) * 0.5f) * 80.0f;
+    } else {
+      packV = 0.0f;
+    }
+  }
+
+  // Validate SOC or cell voltage to confirm real BMU frame
+  if (d[0] == 0xFF && d[1] == 0xFF) return false;
+
+  int tMaxC = (int)d[10] - 50;
+  int tMinC = (int)d[12] - 50;
+
+  float capAh = 0.0f;
+  float remAh = 0.0f;
+  float sohPct = 0.0f;
+  if (n >= 31) {
+    capAh = ((uint16_t)d[27] << 8 | d[28]) / 10.0f;
+    remAh = ((uint16_t)d[29] << 8 | d[30]) / 10.0f;
+    if (capAh > 5.0f && capAh <= 70.0f) {
+      sohPct = constrain((capAh / OUTLANDER_TH_NOMINAL_AH) * 100.0f, 0.0f, 110.0f);
+    }
+  }
 
   int diffMv = 0;
   if (n >= 35) {
@@ -336,15 +409,6 @@ bool pollOutlanderBmu() {
 
   int fanPct = (n >= 40) ? constrain((int)d[39], 0, 100) : 0;
 
-  // Sanity guard against corrupted frames
-  if (packV < 150.0f || packV > 420.0f) {
-    return false;
-  }
-
-  float sohPct = (capAh > 5.0f && capAh <= 70.0f)
-                   ? constrain((capAh / OUTLANDER_TH_NOMINAL_AH) * 100.0f, 0.0f, 110.0f)
-                   : 0.0f;
-
   portENTER_CRITICAL(&dataMux);
   gObd.hvSocReal  = socReal;
   gObd.hvSocDisp  = socDisp;
@@ -353,9 +417,11 @@ bool pollOutlanderBmu() {
   gObd.hvPackV    = packV;
   gObd.hvTempMaxC = constrain(tMaxC, -30, 95);
   gObd.hvTempMinC = constrain(tMinC, -30, 95);
-  gObd.hvCapAh    = capAh;
-  gObd.hvRemAh    = remAh;
-  gObd.hvSohPct   = sohPct;
+  if (capAh > 5.0f) {
+    gObd.hvCapAh  = capAh;
+    gObd.hvRemAh  = remAh;
+    gObd.hvSohPct = sohPct;
+  }
   gObd.cellDiffMv = constrain(diffMv, 0, 999);
   gObd.batFanPct  = fanPct;
   gObd.hasBmu     = true;
@@ -364,15 +430,60 @@ bool pollOutlanderBmu() {
   return true;
 }
 
+bool pollOutlanderBmu() {
+  uint8_t d[64];
+  String r;
+  int n = 0;
+
+  sendElmCommand("ATSH761", 300);
+  sendElmCommand("ATCRA762", 300);
+
+  if (gUseManualFc) {
+    String fc1 = sendElmCommand("ATFCSH761", 300);
+    sendElmCommand("ATFCSD300000", 300);
+    String fc3 = sendElmCommand("ATFCSM1", 300);
+    if (fc1.indexOf('?') >= 0 || fc3.indexOf('?') >= 0) {
+      gUseManualFc = false;
+      sendElmCommand("ATFCSM0", 250);
+    }
+  } else {
+    sendElmCommand("ATFCSM0", 250);
+  }
+
+  r = sendElmCommand("2101", 1500);
+  n = extractIsoTpPayload(r, "6101", d, sizeof(d));
+
+  // If manual FC produced no valid 6101, immediately retry once with auto FC (ATFCSM0)
+  if (n < 14 && gUseManualFc) {
+    sendElmCommand("ATFCSM0", 250);
+    String r2 = sendElmCommand("2101", 1500);
+    int n2 = extractIsoTpPayload(r2, "6101", d, sizeof(d));
+    if (n2 >= 14) {
+      gUseManualFc = false;
+      r = r2;
+      n = n2;
+    }
+  }
+
+  saveDiagField(gObd.diagBmu, sizeof(gObd.diagBmu), r);
+  portENTER_CRITICAL(&dataMux);
+  gObd.diagBmuBytes = n;
+  portEXIT_CRITICAL(&dataMux);
+
+  selectStandardObdHeader();
+  return decodeBmu2101(d, n);
+}
+
 bool pollOutlanderMotorTemps() {
   uint8_t d[16];
   bool ok = false;
   int fTemp = 0, rTemp = 0;
 
-  // Front Motor / Inverter ECU (0x755 -> 0x756, PID 2101, byte 4 = coolant temp - 40)
+  sendElmCommand("ATFCSM0", 250);
   sendElmCommand("ATSH755", 300);
   sendElmCommand("ATCRA756", 300);
   String rf = sendElmCommand("2101", 800);
+  saveDiagField(gObd.diagMot, sizeof(gObd.diagMot), rf);
   if (extractIsoTpPayload(rf, "6101", d, sizeof(d)) >= 5) {
     int t = (int)d[4] - 40;
     if (t >= -30 && t <= 150) {
@@ -381,7 +492,6 @@ bool pollOutlanderMotorTemps() {
     }
   }
 
-  // Rear Motor / Inverter ECU (0x753 -> 0x754, PID 2101, byte 4 = coolant temp - 40)
   sendElmCommand("ATSH753", 300);
   sendElmCommand("ATCRA754", 300);
   String rr = sendElmCommand("2101", 800);
@@ -406,22 +516,40 @@ bool pollOutlanderMotorTemps() {
 }
 
 bool initElm327Outlander() {
-  setBtStatus(BT_INIT_ELM, "INIT PHEV CAN...");
+  setBtStatus(BT_INIT_ELM, "INIT ELM327...");
+  gUseManualFc = true;
+
   String r = sendElmCommand("ATZ", 1800);
   if (r.length() == 0) {
     vTaskDelay(pdMS_TO_TICKS(300));
     r = sendElmCommand("ATZ", 1800);
   }
-  sendElmCommand("ATE0", 600);   // Echo off
-  sendElmCommand("ATL0", 600);   // Linefeeds off
-  sendElmCommand("ATS0", 600);   // Spaces off
-  sendElmCommand("ATH0", 600);   // Headers off (clean ISO-TP framing)
-  sendElmCommand("ATCAF1", 600); // CAN Auto Formatting ON
-  sendElmCommand("ATSP6", 800);  // ISO 15765-4 CAN 11-bit 500kbps (Outlander PHEV GG3W)
-  sendElmCommand("ATST64", 500); // Timeout ~400ms for responsive polling
+  String ver = sendElmCommand("ATI", 600);
+  saveDiagField(gObd.diagElmVer, sizeof(gObd.diagElmVer), ver.length() ? ver : r);
 
-  // Check 12V aux voltage via adapter
-  String rv = sendElmCommand("ATRV", 900);
+  sendElmCommand("ATE0", 500);
+  sendElmCommand("ATL0", 500);
+  sendElmCommand("ATS0", 500);
+  sendElmCommand("ATH0", 500);
+  sendElmCommand("ATCAF1", 500);
+  sendElmCommand("ATST64", 500);
+
+  // Try CAN 11-bit 500k (ATSP6) first; fallback to Auto (ATSP0) if ECU doesn't answer 0100
+  sendElmCommand("ATSP6", 700);
+  selectStandardObdHeader();
+  String probe = sendElmCommand("0100", 2000);
+  if (probe.indexOf("41") < 0) {
+    sendElmCommand("ATSP0", 700);
+    probe = sendElmCommand("0100", 2500);
+  }
+  saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), probe);
+
+  String dp = sendElmCommand("ATDP", 600);
+  saveDiagField(gObd.diagProto, sizeof(gObd.diagProto), dp);
+
+  // Read 12V aux voltage
+  String rv = sendElmCommand("ATRV", 800);
+  saveDiagField(gObd.diagAtrv, sizeof(gObd.diagAtrv), rv);
   float v = 0;
   if (parseVoltageText(rv, v)) {
     portENTER_CRITICAL(&dataMux);
@@ -430,7 +558,7 @@ bool initElm327Outlander() {
     portEXIT_CRITICAL(&dataMux);
   }
 
-  // Probe BMU once on connect so HV SOC & SOH appear immediately
+  // Probe BMU once on connect
   pollOutlanderBmu();
   return SerialBT.connected();
 }
@@ -465,7 +593,6 @@ bool connectToElm327() {
       BTAdvertisedDevice* dev = results->getDevice(i);
       if (!dev) continue;
       String name = dev->getName().c_str();
-      Serial.printf("[BT] Found: %s (%s)\n", name.c_str(), dev->getAddress().toString().c_str());
 
       if (isLikelyElmName(name)) {
         char msg[28];
@@ -508,7 +635,7 @@ bool connectToElm327() {
 void obdTask(void* pvParameters) {
   (void)pvParameters;
   uint32_t cycle = 0;
-  uint32_t failCount = 0;
+  uint32_t noEcuCount = 0;
   uint32_t lastBmuMs = 0;
   uint32_t lastMotMs = 0;
 
@@ -536,9 +663,9 @@ void obdTask(void* pvParameters) {
     if (!SerialBT.connected()) {
       if (connectToElm327()) {
         if (initElm327Outlander()) {
-          failCount = 0;
+          noEcuCount = 0;
           lastBmuMs = millis();
-          setBtStatus(BT_CONNECTED, "PHEV LIVE");
+          setBtStatus(BT_NO_ECU, "BT OK/WAIT ECU");
         } else {
           SerialBT.disconnect();
           setBtStatus(BT_ERROR, "ELM RETRY...");
@@ -551,26 +678,26 @@ void obdTask(void* pvParameters) {
     }
 
     uint8_t b[4];
-    bool anyOk = false;
+    bool ecuOk = false;
 
-    // Prioritize BMU polling when user is on Page 2 (PHEV Battery screen)
-    uint32_t bmuIntervalMs = (gPage == PAGE_PHEV) ? 900 : 2200;
+    // Poll BMU (0x761 2101)
+    uint32_t bmuIntervalMs = (gView == VIEW_PHEV || gView == VIEW_DIAG) ? 1000 : 2200;
     if (millis() - lastBmuMs >= bmuIntervalMs) {
       lastBmuMs = millis();
       if (pollOutlanderBmu()) {
-        anyOk = true;
+        ecuOk = true;
       }
     }
 
-    if (gPage == PAGE_PHEV && (millis() - lastMotMs >= 3500)) {
+    // Poll Motor Coolant Temps (0x755 / 0x753)
+    if ((gView == VIEW_PHEV || gView == VIEW_DIAG) && (millis() - lastMotMs >= 3500)) {
       lastMotMs = millis();
       if (pollOutlanderMotorTemps()) {
-        anyOk = true;
+        ecuOk = true;
       }
     }
 
     // Standard Engine OBD-II PIDs (7DF -> 7E8)
-    // 1. Speed (PID 010D)
     String r = sendElmCommand("010D", 550);
     if (extractIsoTpPayload(r, "410D", b, 1) >= 1) {
       portENTER_CRITICAL(&dataMux);
@@ -578,10 +705,9 @@ void obdTask(void* pvParameters) {
       gObd.hasSpeed = true;
       gObd.lastUpdateMs = millis();
       portEXIT_CRITICAL(&dataMux);
-      anyOk = true;
+      ecuOk = true;
     }
 
-    // 2. ICE Engine RPM (PID 010C)
     r = sendElmCommand("010C", 550);
     if (extractIsoTpPayload(r, "410C", b, 2) >= 2) {
       int rpmVal = ((int)b[0] * 256 + (int)b[1]) / 4;
@@ -590,10 +716,11 @@ void obdTask(void* pvParameters) {
       gObd.hasRpm = true;
       gObd.lastUpdateMs = millis();
       portEXIT_CRITICAL(&dataMux);
-      anyOk = true;
+      ecuOk = true;
+    } else if (cycle % 4 == 0) {
+      saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), r);
     }
 
-    // 3. Engine Load (PID 0104)
     r = sendElmCommand("0104", 550);
     if (extractIsoTpPayload(r, "4104", b, 1) >= 1) {
       int loadPct = ((int)b[0] * 100) / 255;
@@ -602,10 +729,10 @@ void obdTask(void* pvParameters) {
       gObd.hasLoad = true;
       gObd.lastUpdateMs = millis();
       portEXIT_CRITICAL(&dataMux);
-      anyOk = true;
+      ecuOk = true;
     }
 
-    // Stagger slower standard PIDs (Coolant, 12V Battery, Intake Temp)
+    // Stagger slower standard PIDs
     uint8_t slowSlot = cycle % 3;
     if (slowSlot == 0) {
       r = sendElmCommand("0105", 550);
@@ -615,10 +742,11 @@ void obdTask(void* pvParameters) {
         gObd.hasCoolant = true;
         gObd.lastUpdateMs = millis();
         portEXIT_CRITICAL(&dataMux);
-        anyOk = true;
+        ecuOk = true;
       }
     } else if (slowSlot == 1) {
       r = sendElmCommand("ATRV", 550);
+      saveDiagField(gObd.diagAtrv, sizeof(gObd.diagAtrv), r);
       float volts = 0.0f;
       bool vOk = parseVoltageText(r, volts);
       if (!vOk) {
@@ -626,15 +754,14 @@ void obdTask(void* pvParameters) {
         if (extractIsoTpPayload(r, "4142", b, 2) >= 2) {
           volts = ((int)b[0] * 256 + (int)b[1]) / 1000.0f;
           vOk = true;
+          ecuOk = true;
         }
       }
       if (vOk) {
         portENTER_CRITICAL(&dataMux);
         gObd.battery12V = volts;
         gObd.hasBattery12V = true;
-        gObd.lastUpdateMs = millis();
         portEXIT_CRITICAL(&dataMux);
-        anyOk = true;
       }
     } else {
       r = sendElmCommand("010F", 550);
@@ -644,19 +771,22 @@ void obdTask(void* pvParameters) {
         gObd.hasIntake = true;
         gObd.lastUpdateMs = millis();
         portEXIT_CRITICAL(&dataMux);
-        anyOk = true;
+        ecuOk = true;
       }
     }
 
-    if (anyOk) {
-      failCount = 0;
+    // NOTE: ATRV alone does NOT mark ECU connected — prevents false green "PHEV LIVE"!
+    if (ecuOk) {
+      noEcuCount = 0;
       setBtStatus(BT_CONNECTED, "PHEV LIVE");
     } else {
-      failCount++;
-      if (failCount >= 8)  setBtStatus(BT_ERROR, "ECU NO DATA");
-      if (failCount >= 22) {
+      noEcuCount++;
+      if (noEcuCount >= 3) {
+        setBtStatus(BT_NO_ECU, "BT OK/NO ECU");
+      }
+      if (noEcuCount >= 24) {
         SerialBT.disconnect();
-        failCount = 0;
+        noEcuCount = 0;
       }
     }
 
@@ -667,7 +797,6 @@ void obdTask(void* pvParameters) {
 
 // ============================================================================
 // Realistic Mitsubishi Outlander PHEV (Thailand) Demo Simulator
-// Cycles smoothly through EV Drive -> Series Hybrid -> Parallel Hybrid
 // ============================================================================
 ObdData generateDemoData() {
   static float t = 0.0f;
@@ -676,35 +805,30 @@ ObdData generateDemoData() {
   ObdData d;
   d.btState = BT_IDLE;
 
-  float phase = fmodf(t, 24.0f);  // 24-unit loop: EV -> Series -> Parallel
+  float phase = fmodf(t, 24.0f);
   if (phase < 9.0f) {
-    // Pure EV City Driving (0..58 km/h, ICE OFF!)
     d.speedKmh   = constrain((int)(28.0f + 26.0f * sinf(phase * 0.7f)), 0, 60);
     d.rpm        = 0;
     d.engineLoad = 0;
     d.coolantC   = 56;
   } else if (phase < 16.0f) {
-    // Series Hybrid (engine generating power around 1800-3200 RPM)
     d.speedKmh   = constrain((int)(42.0f + 18.0f * sinf(phase * 0.8f)), 18, 62);
     d.rpm        = constrain((int)(2200 + 850 * sinf(phase * 1.1f)), 1400, 3400);
     d.engineLoad = constrain((int)(58 + 20 * sinf(phase * 1.1f)), 35, 85);
     d.coolantC   = 84;
   } else {
-    // Parallel Hybrid Highway (70..125 km/h, engine directly driving front axle)
     d.speedKmh   = constrain((int)(96.0f + 28.0f * sinf(phase * 0.7f)), 68, 128);
     d.rpm        = constrain((int)(d.speedKmh * 27.5f), 1900, 3800);
     d.engineLoad = constrain((int)(48 + 26 * sinf(phase * 0.9f)), 30, 88);
     d.coolantC   = 89;
   }
 
-  d.battery12V = 14.1f + 0.15f * sinf(t * 0.5f);  // DC-DC converter active
-  d.intakeC    = constrain((int)(37 + 4 * sinf(t * 0.3f)), 32, 46);  // Typical Thailand ambient
-
-  // Outlander PHEV GG3W 13.8 kWh (46.0 Ah nominal, 80-cell 300V pack)
+  d.battery12V = 14.1f + 0.15f * sinf(t * 0.5f);
+  d.intakeC    = constrain((int)(37 + 4 * sinf(t * 0.3f)), 32, 46);
   d.hvSocDisp  = constrain(72.0f - 18.0f * (0.5f + 0.5f * sinf(t * 0.12f)), 24.0f, 92.0f);
   d.hvSocReal  = d.hvSocDisp;
-  d.hvPackV    = 296.0f + (d.hvSocDisp * 0.34f);  // ~304..327V
-  d.hvCapAh    = 41.4f;                           // 90.0% SOH (41.4 / 46.0 Ah)
+  d.hvPackV    = 296.0f + (d.hvSocDisp * 0.34f);
+  d.hvCapAh    = 41.4f;
   d.hvRemAh    = d.hvCapAh * (d.hvSocDisp / 100.0f);
   d.hvSohPct   = (d.hvCapAh / OUTLANDER_TH_NOMINAL_AH) * 100.0f;
   d.hvTempMaxC = constrain((int)(34 + 3 * sinf(t * 0.2f)), 29, 41);
@@ -723,12 +847,12 @@ ObdData generateDemoData() {
 }
 
 // ============================================================================
-// Drive Mode Helper for Outlander PHEV (EV / SERIES / PARALLEL)
+// Drive Mode Helper
 // ============================================================================
 void getDriveMode(const ObdData& d, const char*& label, uint16_t& color) {
   if (!d.hasSpeed && !d.hasRpm) {
     label = d.btStatus;
-    color = (d.btState == BT_ERROR) ? COL_RED : COL_BLUE;
+    color = (d.btState == BT_ERROR) ? COL_RED : (d.btState == BT_NO_ECU ? COL_AMBER : COL_BLUE);
     return;
   }
   if (d.rpm <= 100) {
@@ -744,7 +868,7 @@ void getDriveMode(const ObdData& d, const char*& label, uint16_t& color) {
 }
 
 // ============================================================================
-// UI Drawing Helpers
+// UI Drawing Helpers (Clean Zero-Overlap Layout)
 // ============================================================================
 void invalidateCache() {
   prevTopBarVal = prevHeroL = prevHeroR = prevCard1 = prevCard2 = prevCard3 = prevCard4 = -9999;
@@ -752,7 +876,7 @@ void invalidateCache() {
   prevStatusTxt = "";
 }
 
-void drawCardFrame(int x, int y, int w, int h, const char* title, const char* unit, uint16_t accent) {
+void drawHeroCardFrame(int x, int y, int w, int h, const char* title, const char* unit, uint16_t accent) {
   tft.fillRoundRect(x, y, w, h, 7, COL_CARD);
   tft.drawRoundRect(x, y, w, h, 7, COL_CARD_BORDER);
   tft.fillRect(x + 8, y + 1, 28, 2, accent);
@@ -768,31 +892,44 @@ void drawCardFrame(int x, int y, int w, int h, const char* title, const char* un
   }
 }
 
+// Compact card frame (h=46): Font 1 title at y=4..12, value sprite at y=15..38, bar at y=40..43 (ZERO overlap!)
+void drawSmallCardFrame(int x, int y, int w, int h, const char* title, const char* unit, uint16_t accent) {
+  tft.fillRoundRect(x, y, w, h, 7, COL_CARD);
+  tft.drawRoundRect(x, y, w, h, 7, COL_CARD_BORDER);
+  tft.fillRect(x + 8, y + 1, 26, 2, accent);
+
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(accent, COL_CARD);
+  tft.drawString(title, x + 8, y + 4, 1);
+
+  if (unit && unit[0]) {
+    tft.setTextDatum(TR_DATUM);
+    tft.setTextColor(COL_TEXT_DIM, COL_CARD);
+    tft.drawString(unit, x + w - 8, y + 4, 1);
+  }
+}
+
 void drawStaticDashboard() {
   tft.fillScreen(COL_BG);
-
-  // Header bar (y: 0..20)
   tft.fillRect(0, 0, 320, 21, COL_HEADER);
   tft.drawFastHLine(0, 21, 320, COL_CARD_BORDER);
 
-  if (gPage == PAGE_DRIVE) {
-    // Page 1: Outlander PHEV Driving + Engine Dashboard (all 6 core values + EV SOC)
-    drawCardFrame(6,   42, 151, 92, "SPEED",    "km/h",  COL_CYAN);
-    drawCardFrame(163, 42, 151, 92, "ICE RPM",  "r/min", COL_AMBER);
+  if (gView == VIEW_DRIVE) {
+    drawHeroCardFrame(6,   42, 151, 92, "SPEED",    "km/h",  COL_CYAN);
+    drawHeroCardFrame(163, 42, 151, 92, "ICE RPM",  "r/min", COL_AMBER);
 
-    drawCardFrame(6,   139, 151, 46, "COOLANT", "C",     COL_BLUE);
-    drawCardFrame(163, 139, 151, 46, "12V BATT","V",     COL_GREEN);
-    drawCardFrame(6,   190, 151, 46, "INTAKE",  "C",     COL_CYAN);
-    drawCardFrame(163, 190, 151, 46, "ENG LOAD","%",     COL_AMBER);
+    drawSmallCardFrame(6,   139, 151, 46, "COOLANT",  "C",   COL_BLUE);
+    drawSmallCardFrame(163, 139, 151, 46, "12V BATT", "V",   COL_GREEN);
+    drawSmallCardFrame(6,   190, 151, 46, "INTAKE",   "C",   COL_CYAN);
+    drawSmallCardFrame(163, 190, 151, 46, "ENG LOAD", "%",   COL_AMBER);
   } else {
-    // Page 2: Outlander PHEV 13.8kWh Drive Battery & Motor Monitor (BMU 0x761)
-    drawCardFrame(6,   42, 151, 92, "EV SOC",   "%",     COL_GREEN);
-    drawCardFrame(163, 42, 151, 92, "HV PACK",  "V",     COL_CYAN);
+    drawHeroCardFrame(6,   42, 151, 92, "EV SOC",   "%",     COL_GREEN);
+    drawHeroCardFrame(163, 42, 151, 92, "HV PACK",  "V",     COL_CYAN);
 
-    drawCardFrame(6,   139, 151, 46, "SOH (46A)","%",    COL_GREEN);
-    drawCardFrame(163, 139, 151, 46, "HV TEMP", "C",     COL_AMBER);
-    drawCardFrame(6,   190, 151, 46, "CELL DIF","mV",    COL_CYAN);
-    drawCardFrame(163, 190, 151, 46, "FAN/MOT", "%/C",   COL_BLUE);
+    drawSmallCardFrame(6,   139, 151, 46, "SOH (46Ah)", "%/Ah", COL_GREEN);
+    drawSmallCardFrame(163, 139, 151, 46, "HV TEMP",    "Max/Min C", COL_AMBER);
+    drawSmallCardFrame(6,   190, 151, 46, "CELL DIFF",  "mV",   COL_CYAN);
+    drawSmallCardFrame(163, 190, 151, 46, "FAN / MOT",  "%/C",  COL_BLUE);
   }
 
   invalidateCache();
@@ -805,11 +942,11 @@ void drawHeaderBar(const ObdData& d) {
     getDriveMode(d, modeLabel, modeCol);
   } else {
     modeLabel = d.btStatus;
-    modeCol = (d.btState == BT_ERROR) ? COL_RED : COL_BLUE;
+    modeCol = (d.btState == BT_ERROR) ? COL_RED : (d.btState == BT_NO_ECU ? COL_AMBER : COL_BLUE);
   }
 
   int socInt = d.hasBmu ? (int)roundf(d.hvSocDisp) : -1;
-  int sig = ((int)gPage << 12) | ((int)gDemoMode << 11) | ((int)d.btState << 8) | (socInt & 0xFF);
+  int sig = ((int)gView << 12) | ((int)gDemoMode << 11) | ((int)d.btState << 8) | (socInt & 0xFF);
   String statusStr(modeLabel);
 
   if (sig == prevHeaderSig && statusStr == prevStatusTxt) return;
@@ -823,8 +960,7 @@ void drawHeaderBar(const ObdData& d) {
   tft.setTextColor(modeCol, COL_HEADER);
   tft.drawString(modeLabel, 18, 11, 2);
 
-  // Show compact EV SOC% pill on Drive page header!
-  if (gPage == PAGE_DRIVE && d.hasBmu) {
+  if (gView == VIEW_DRIVE && d.hasBmu) {
     char socBuf[10];
     snprintf(socBuf, sizeof(socBuf), "EV %d%%", socInt);
     uint16_t sCol = (socInt <= 20) ? COL_RED : (socInt <= 35) ? COL_AMBER : COL_GREEN;
@@ -833,23 +969,19 @@ void drawHeaderBar(const ObdData& d) {
     tft.drawString(socBuf, 176, 11, 2);
   }
 
-  // 3 Top-Right Touch Pills: [BAT/DRV] [DEMO/LIVE] [CFG]
-  // Pill 1: Page switch (x: 180..225)
-  uint16_t pBg = (gPage == PAGE_PHEV) ? COL_GREEN : 0x1A68;
-  uint16_t pFg = (gPage == PAGE_PHEV) ? TFT_BLACK : COL_TEXT_MAIN;
+  uint16_t pBg = (gView == VIEW_PHEV) ? COL_GREEN : 0x1A68;
+  uint16_t pFg = (gView == VIEW_PHEV) ? TFT_BLACK : COL_TEXT_MAIN;
   tft.fillRoundRect(180, 2, 46, 17, 4, pBg);
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(pFg, pBg);
-  tft.drawString(gPage == PAGE_DRIVE ? "PHEV" : "DRV", 203, 11, 1);
+  tft.drawString(gView == VIEW_DRIVE ? "PHEV" : "DRV", 203, 11, 1);
 
-  // Pill 2: DEMO / LIVE (x: 230..274)
   uint16_t mBg = gDemoMode ? COL_CYAN : 0x2146;
   uint16_t mFg = gDemoMode ? TFT_BLACK : COL_TEXT_MAIN;
   tft.fillRoundRect(230, 2, 44, 17, 4, mBg);
   tft.setTextColor(mFg, mBg);
   tft.drawString(gDemoMode ? "DEMO" : "LIVE", 252, 11, 1);
 
-  // Pill 3: CFG (x: 278..315)
   tft.fillRoundRect(278, 2, 37, 17, 4, 0x2987);
   tft.setTextColor(COL_TEXT_MAIN, 0x2987);
   tft.drawString("CFG", 296, 11, 1);
@@ -873,12 +1005,10 @@ void drawTopSegmentBar(int lit, bool isEvBar) {
     uint16_t col = COL_BAR_BG;
     if (i < lit) {
       if (isEvBar) {
-        // HV Battery SOC bar: Red low -> Amber mid -> Green/Cyan full
         if (lit <= 6)       col = COL_RED;
         else if (lit <= 11) col = COL_AMBER;
         else                col = (i < 22) ? COL_GREEN : COL_CYAN;
       } else {
-        // ICE RPM bar (Outlander 2.4L 4B12: 0..5500 RPM)
         if (i < 16)         col = COL_GREEN;
         else if (i < 24)    col = COL_AMBER;
         else                col = COL_RED;
@@ -905,21 +1035,21 @@ void drawHeroValue(int x, int y, const char* text, uint16_t fgCol, uint8_t font 
   bigSprite.pushSprite(x, y);
 }
 
+// Centered clean value below Font-1 header (y+14..37), bar at y+40..43
 void drawSmallMetric(int cardX, int cardY, const char* text, uint16_t fgCol, int pct, uint8_t font = 4) {
   smallSprite.fillSprite(COL_CARD);
-  smallSprite.setTextDatum(MR_DATUM);
+  smallSprite.setTextDatum(MC_DATUM);
   smallSprite.setTextColor(fgCol, COL_CARD);
-  smallSprite.drawString(text, smallSprite.width() - 2, smallSprite.height() / 2, font);
-  smallSprite.pushSprite(cardX + 54, cardY + 12);
+  smallSprite.drawString(text, smallSprite.width() / 2, smallSprite.height() / 2 + 1, font);
+  smallSprite.pushSprite(cardX + 8, cardY + 14);
 
-  drawProgressBar(cardX + 8, cardY + 38, 135, 4, pct, fgCol);
+  drawProgressBar(cardX + 8, cardY + 40, 135, 3, pct, fgCol);
 }
 
 // ============================================================================
-// Page 1 Updater: Driving + Engine (Speed, RPM, Coolant, 12V, Intake, Load)
+// Page 1 Updater: Driving + Engine
 // ============================================================================
 void updateDrivePage(const ObdData& d) {
-  // Top bar automatically shows EV SOC bar when engine is OFF, or RPM bar when ICE is running
   if (d.hasRpm && d.rpm > 100) {
     int segs = map(constrain(d.rpm, 0, OUTLANDER_TH_MAX_RPM), 0, OUTLANDER_TH_MAX_RPM, 0, 32);
     drawTopSegmentBar(segs, false);
@@ -930,16 +1060,13 @@ void updateDrivePage(const ObdData& d) {
     drawTopSegmentBar(0, true);
   }
 
-  // 1. SPEED
   int spVal = d.hasSpeed ? d.speedKmh : -1;
   if (spVal != prevHeroL) {
     prevHeroL = spVal;
     char buf[10];
     uint16_t col = COL_TEXT_MAIN;
-    if (spVal < 0) {
-      strcpy(buf, "---");
-      col = COL_TEXT_DIM;
-    } else {
+    if (spVal < 0) { strcpy(buf, "---"); col = COL_TEXT_DIM; }
+    else {
       snprintf(buf, sizeof(buf), "%d", spVal);
       if (spVal >= 135) col = COL_RED;
       else if (spVal >= 115) col = COL_AMBER;
@@ -949,21 +1076,15 @@ void updateDrivePage(const ObdData& d) {
                     spVal >= 135 ? COL_RED : COL_CYAN);
   }
 
-  // 2. ICE RPM (shows "EV" cleanly when 0 RPM so PHEV driver knows engine is off)
   int rpmVal = d.hasRpm ? d.rpm : -1;
   if (rpmVal != prevHeroR) {
     prevHeroR = rpmVal;
     char buf[10];
     uint16_t col = COL_TEXT_MAIN;
     uint8_t font = 6;
-    if (rpmVal < 0) {
-      strcpy(buf, "----");
-      col = COL_TEXT_DIM;
-    } else if (rpmVal == 0) {
-      strcpy(buf, "EV");
-      col = COL_GREEN;
-      font = 4;
-    } else {
+    if (rpmVal < 0) { strcpy(buf, "----"); col = COL_TEXT_DIM; }
+    else if (rpmVal == 0) { strcpy(buf, "EV"); col = COL_GREEN; font = 4; }
+    else {
       snprintf(buf, sizeof(buf), "%d", rpmVal);
       if (rpmVal >= 4800) col = COL_RED;
       else if (rpmVal >= 3600) col = COL_AMBER;
@@ -973,80 +1094,68 @@ void updateDrivePage(const ObdData& d) {
                     rpmVal == 0 ? COL_GREEN : (rpmVal >= 4800 ? COL_RED : COL_AMBER));
   }
 
-  // 3. COOLANT TEMP
   int clVal = d.hasCoolant ? d.coolantC : -999;
   if (clVal != prevCard1) {
     prevCard1 = clVal;
     char buf[12];
     uint16_t col = COL_GREEN;
     int pct = 0;
-    if (clVal == -999) {
-      strcpy(buf, "--");
-      col = COL_TEXT_DIM;
-    } else {
+    if (clVal == -999) { strcpy(buf, "--"); col = COL_TEXT_DIM; }
+    else {
       snprintf(buf, sizeof(buf), "%d", clVal);
       if (clVal >= 100) col = COL_RED;
       else if (clVal < 60) col = COL_BLUE;
       pct = map(constrain(clVal, 20, 120), 20, 120, 0, 100);
     }
-    drawSmallMetric(6, 139, buf, col, pct);
+    drawSmallMetric(6, 139, buf, col, pct, 4);
   }
 
-  // 4. 12V AUX BATTERY
   int batDeci = d.hasBattery12V ? (int)roundf(d.battery12V * 10.0f) : -999;
   if (batDeci != prevCard2) {
     prevCard2 = batDeci;
     char buf[12];
     uint16_t col = COL_GREEN;
     int pct = 0;
-    if (batDeci == -999) {
-      strcpy(buf, "--.-");
-      col = COL_TEXT_DIM;
-    } else {
+    if (batDeci == -999) { strcpy(buf, "--.-"); col = COL_TEXT_DIM; }
+    else {
       snprintf(buf, sizeof(buf), "%.1f", batDeci / 10.0f);
       if (batDeci < 118 || batDeci > 152) col = COL_RED;
       else if (batDeci < 126) col = COL_AMBER;
       pct = map(constrain(batDeci, 105, 150), 105, 150, 0, 100);
     }
-    drawSmallMetric(163, 139, buf, col, pct);
+    drawSmallMetric(163, 139, buf, col, pct, 4);
   }
 
-  // 5. INTAKE AIR TEMP
   int iatVal = d.hasIntake ? d.intakeC : -999;
   if (iatVal != prevCard3) {
     prevCard3 = iatVal;
     char buf[12];
     uint16_t col = COL_CYAN;
     int pct = 0;
-    if (iatVal == -999) {
-      strcpy(buf, "--");
-      col = COL_TEXT_DIM;
-    } else {
+    if (iatVal == -999) { strcpy(buf, "--"); col = COL_TEXT_DIM; }
+    else {
       snprintf(buf, sizeof(buf), "%d", iatVal);
       if (iatVal >= 62) col = COL_RED;
       else if (iatVal >= 50) col = COL_AMBER;
       pct = map(constrain(iatVal, 15, 80), 15, 80, 0, 100);
     }
-    drawSmallMetric(6, 190, buf, col, pct);
+    drawSmallMetric(6, 190, buf, col, pct, 4);
   }
 
-  // 6. ENGINE LOAD
   int ldVal = d.hasLoad ? d.engineLoad : -999;
   if (ldVal != prevCard4) {
     prevCard4 = ldVal;
     char buf[12];
     uint16_t col = COL_GREEN;
     int pct = 0;
-    if (ldVal == -999) {
-      strcpy(buf, "--");
-      col = COL_TEXT_DIM;
-    } else {
+    if (ldVal == -999) { strcpy(buf, "--"); col = COL_TEXT_DIM; }
+    else {
       snprintf(buf, sizeof(buf), "%d", ldVal);
       if (ldVal >= 88) col = COL_RED;
       else if (ldVal >= 70) col = COL_AMBER;
       pct = constrain(ldVal, 0, 100);
     }
-    drawSmallMetric(163, 190, buf, col, pct);
+    drawSmallMetric(163, 190, buf, col, pct, 4);
   }
 }
 
@@ -1057,16 +1166,13 @@ void updatePhevPage(const ObdData& d) {
   int socDeci = d.hasBmu ? (int)roundf(d.hvSocDisp * 10.0f) : -999;
   drawTopSegmentBar(d.hasBmu ? map(constrain((int)roundf(d.hvSocDisp), 0, 100), 0, 100, 0, 32) : 0, true);
 
-  // 1. EV SOC (%)
   if (socDeci != prevHeroL) {
     prevHeroL = socDeci;
     char buf[10];
     uint16_t col = COL_GREEN;
     int pct = 0;
-    if (socDeci == -999) {
-      strcpy(buf, "--.-");
-      col = COL_TEXT_DIM;
-    } else {
+    if (socDeci == -999) { strcpy(buf, "--.-"); col = COL_TEXT_DIM; }
+    else {
       snprintf(buf, sizeof(buf), "%.1f", socDeci / 10.0f);
       pct = constrain(socDeci / 10, 0, 100);
       if (pct <= 20) col = COL_RED;
@@ -1076,17 +1182,14 @@ void updatePhevPage(const ObdData& d) {
     drawProgressBar(14, 123, 135, 5, pct, col);
   }
 
-  // 2. HV PACK VOLTAGE (V) — 300V nominal (80 cells: ~260V..336V)
-  int hvVDeci = d.hasBmu ? (int)roundf(d.hvPackV * 10.0f) : -999;
+  int hvVDeci = (d.hasBmu && d.hvPackV > 100.0f) ? (int)roundf(d.hvPackV * 10.0f) : -999;
   if (hvVDeci != prevHeroR) {
     prevHeroR = hvVDeci;
     char buf[10];
     uint16_t col = COL_CYAN;
     int pct = 0;
-    if (hvVDeci == -999) {
-      strcpy(buf, "---");
-      col = COL_TEXT_DIM;
-    } else {
+    if (hvVDeci == -999) { strcpy(buf, "---"); col = COL_TEXT_DIM; }
+    else {
       snprintf(buf, sizeof(buf), "%.0f", hvVDeci / 10.0f);
       pct = map(constrain(hvVDeci, 2600, 3360), 2600, 3360, 0, 100);
       if (hvVDeci < 2750) col = COL_RED;
@@ -1096,18 +1199,15 @@ void updatePhevPage(const ObdData& d) {
     drawProgressBar(171, 123, 135, 5, pct, col);
   }
 
-  // 3. SOH (%) & Capacity Ah (Thai 13.8 kWh = 46.0 Ah new)
-  int sohKey = d.hasBmu ? ((int)roundf(d.hvSohPct * 10.0f) * 1000 + (int)roundf(d.hvCapAh * 10.0f)) : -999;
+  int sohKey = (d.hasBmu && d.hvCapAh > 5.0f) ? ((int)roundf(d.hvSohPct * 10.0f) * 1000 + (int)roundf(d.hvCapAh * 10.0f)) : -999;
   if (sohKey != prevCard1) {
     prevCard1 = sohKey;
-    char buf[14];
+    char buf[16];
     uint16_t col = COL_GREEN;
     int pct = 0;
-    if (sohKey == -999) {
-      strcpy(buf, "--");
-      col = COL_TEXT_DIM;
-    } else {
-      snprintf(buf, sizeof(buf), "%.0f%% %.0fA", d.hvSohPct, d.hvCapAh);
+    if (sohKey == -999) { strcpy(buf, "--"); col = COL_TEXT_DIM; }
+    else {
+      snprintf(buf, sizeof(buf), "%.0f%%  %.1fA", d.hvSohPct, d.hvCapAh);
       pct = constrain((int)roundf(d.hvSohPct), 0, 100);
       if (pct < 70) col = COL_RED;
       else if (pct < 80) col = COL_AMBER;
@@ -1115,18 +1215,15 @@ void updatePhevPage(const ObdData& d) {
     drawSmallMetric(6, 139, buf, col, pct, 2);
   }
 
-  // 4. HV BATTERY TEMP (Max / Min C) — vital in Thailand climate!
   int hvTempKey = d.hasBmu ? (d.hvTempMaxC * 100 + d.hvTempMinC) : -999;
   if (hvTempKey != prevCard2) {
     prevCard2 = hvTempKey;
     char buf[14];
     uint16_t col = COL_GREEN;
     int pct = 0;
-    if (hvTempKey == -999) {
-      strcpy(buf, "--");
-      col = COL_TEXT_DIM;
-    } else {
-      snprintf(buf, sizeof(buf), "%d/%d", d.hvTempMaxC, d.hvTempMinC);
+    if (hvTempKey == -999) { strcpy(buf, "--"); col = COL_TEXT_DIM; }
+    else {
+      snprintf(buf, sizeof(buf), "%d / %d", d.hvTempMaxC, d.hvTempMinC);
       pct = map(constrain(d.hvTempMaxC, 15, 55), 15, 55, 0, 100);
       if (d.hvTempMaxC >= 43) col = COL_RED;
       else if (d.hvTempMaxC >= 38) col = COL_AMBER;
@@ -1134,17 +1231,14 @@ void updatePhevPage(const ObdData& d) {
     drawSmallMetric(163, 139, buf, col, pct, 4);
   }
 
-  // 5. CELL VOLTAGE DIFF (mV)
   int diffVal = d.hasBmu ? d.cellDiffMv : -999;
   if (diffVal != prevCard3) {
     prevCard3 = diffVal;
     char buf[12];
     uint16_t col = COL_CYAN;
     int pct = 0;
-    if (diffVal == -999) {
-      strcpy(buf, "--");
-      col = COL_TEXT_DIM;
-    } else {
+    if (diffVal == -999) { strcpy(buf, "--"); col = COL_TEXT_DIM; }
+    else {
       snprintf(buf, sizeof(buf), "%d", diffVal);
       pct = map(constrain(diffVal, 0, 80), 0, 80, 0, 100);
       if (diffVal >= 50) col = COL_RED;
@@ -1154,20 +1248,17 @@ void updatePhevPage(const ObdData& d) {
     drawSmallMetric(6, 190, buf, col, pct, 4);
   }
 
-  // 6. BATTERY FAN DUTY (%) & MOTOR COOLANT TEMP (C)
   int fanMotKey = d.hasBmu ? (d.batFanPct * 200 + (d.hasMotorTemp ? max(d.fMotTempC, d.rMotTempC) : 0)) : -999;
   if (fanMotKey != prevCard4) {
     prevCard4 = fanMotKey;
-    char buf[14];
+    char buf[16];
     uint16_t col = COL_BLUE;
     int pct = 0;
-    if (fanMotKey == -999) {
-      strcpy(buf, "--");
-      col = COL_TEXT_DIM;
-    } else {
+    if (fanMotKey == -999) { strcpy(buf, "--"); col = COL_TEXT_DIM; }
+    else {
       int motT = d.hasMotorTemp ? max(d.fMotTempC, d.rMotTempC) : 0;
-      if (d.hasMotorTemp) snprintf(buf, sizeof(buf), "%d%%/%dC", d.batFanPct, motT);
-      else                snprintf(buf, sizeof(buf), "F %d%%", d.batFanPct);
+      if (d.hasMotorTemp) snprintf(buf, sizeof(buf), "%d%% / %dC", d.batFanPct, motT);
+      else                snprintf(buf, sizeof(buf), "FAN %d%%", d.batFanPct);
       pct = constrain(d.batFanPct, 0, 100);
       if (motT >= 75 || d.batFanPct >= 80) col = COL_AMBER;
     }
@@ -1177,57 +1268,80 @@ void updatePhevPage(const ObdData& d) {
 
 void updateDashboard(const ObdData& d) {
   drawHeaderBar(d);
+  if (gView == VIEW_DRIVE) updateDrivePage(d);
+  else                     updatePhevPage(d);
 
-  if (gPage == PAGE_DRIVE) {
-    updateDrivePage(d);
-  } else {
-    updatePhevPage(d);
-  }
-
-  // Rear RGB Alert LED: Engine overheat (>=100C), HV Battery hot (>=43C), or high RPM
   bool overheat = (d.hasCoolant && d.coolantC >= 100) || (d.hasBmu && d.hvTempMaxC >= 43);
   bool highRpm  = d.hasRpm && d.rpm >= 5000;
   if (overheat || highRpm) {
-    bool blink = ((millis() / 150) % 2) == 0;
-    setRgbLed(blink, false, false);
+    setRgbLed(((millis() / 150) % 2) == 0, false, false);
   } else if (!gDemoMode && (d.btState == BT_SCANNING || d.btState == BT_CONNECTING)) {
-    bool pulse = ((millis() / 500) % 2) == 0;
-    setRgbLed(false, false, pulse);
+    setRgbLed(false, false, ((millis() / 500) % 2) == 0);
   } else {
     setRgbLed(false, false, false);
   }
 }
 
 // ============================================================================
-// Settings Overlay (Rotate / Invert Color / Reconnect BT)
+// Settings & Raw OBD Diagnostics Screens
 // ============================================================================
 void drawSettingsScreen() {
   tft.fillScreen(COL_BG);
-  tft.fillRect(0, 0, 320, 28, COL_HEADER);
+  tft.fillRect(0, 0, 320, 26, COL_HEADER);
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(COL_CYAN, COL_HEADER);
-  tft.drawString("OUTLANDER PHEV TH - SETTINGS", 160, 14, 2);
+  tft.drawString("OUTLANDER PHEV TH - SETTINGS", 160, 13, 2);
 
   auto drawBtn = [](int x, int y, int w, int h, const char* label, uint16_t bg) {
-    tft.fillRoundRect(x, y, w, h, 8, bg);
-    tft.drawRoundRect(x, y, w, h, 8, COL_CARD_BORDER);
+    tft.fillRoundRect(x, y, w, h, 7, bg);
+    tft.drawRoundRect(x, y, w, h, 7, COL_CARD_BORDER);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(COL_TEXT_MAIN, bg);
     tft.drawString(label, x + w / 2, y + h / 2, 2);
   };
 
-  drawBtn(16,  40, 288, 38, gRotation == 1 ? "ROTATE 180 DEG  (NORMAL)" : "ROTATE 180 DEG  (FLIPPED)", COL_CARD);
-  drawBtn(16,  86, 288, 38, gInvertColor   ? "INVERT COLORS   (ON)"     : "INVERT COLORS   (OFF)",     COL_CARD);
-  drawBtn(16, 132, 288, 38, "RESCAN / RECONNECT ELM327 BT", 0x1A68);
-  drawBtn(16, 180, 288, 42, "BACK TO DASHBOARD", 0x04A3);
+  drawBtn(16,  34, 288, 34, gRotation == 1 ? "ROTATE 180 DEG  (NORMAL)" : "ROTATE 180 DEG  (FLIPPED)", COL_CARD);
+  drawBtn(16,  74, 288, 34, gInvertColor   ? "INVERT COLORS   (ON)"     : "INVERT COLORS   (OFF)",     COL_CARD);
+  drawBtn(16, 114, 288, 34, "RESCAN / RECONNECT ELM327", 0x1A68);
+  drawBtn(16, 154, 288, 34, "OBD RAW DIAGNOSTICS",       0x4208);
+  drawBtn(16, 196, 288, 36, "BACK TO DASHBOARD",         0x04A3);
+}
+
+void drawDiagScreen(const ObdData& d) {
+  tft.fillScreen(COL_BG);
+  tft.fillRect(0, 0, 320, 24, COL_HEADER);
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextColor(COL_CYAN, COL_HEADER);
+  tft.drawString("OBD RAW DIAG (Tap to Back)", 8, 12, 2);
+
+  int y = 32;
+  auto row = [&](const char* k, const char* v, uint16_t vc) {
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(COL_AMBER, COL_BG);
+    tft.drawString(k, 8, y, 2);
+    tft.setTextColor(vc, COL_BG);
+    tft.drawString(v, 76, y, 2);
+    y += 24;
+  };
+
+  row("STATUS:", d.btStatus, d.btState == BT_CONNECTED ? COL_GREEN : COL_RED);
+  row("ELM:",    d.diagElmVer, COL_TEXT_MAIN);
+  row("PROTO:",  d.diagProto, COL_CYAN);
+  row("12V:",    d.diagAtrv, COL_GREEN);
+  row("STD:",    d.diagStd, COL_TEXT_MAIN);
+
+  char bmuHdr[20];
+  snprintf(bmuHdr, sizeof(bmuHdr), "BMU(%d):", d.diagBmuBytes);
+  row(bmuHdr, d.diagBmu, d.diagBmuBytes >= 14 ? COL_GREEN : COL_RED);
+  row("MOT:",    d.diagMot, COL_TEXT_DIM);
 
   tft.setTextDatum(BC_DATUM);
   tft.setTextColor(COL_TEXT_DIM, COL_BG);
-  tft.drawString("GG3W 2.4L 13.8kWh | Tap Screen=Page | BOOT=Mode", 160, 238, 1);
+  tft.drawString(gUseManualFc ? "FC=MANUAL (ATFCSM1) | Tap screen to return" : "FC=AUTO (ATFCSM0) | Tap screen to return", 160, 236, 1);
 }
 
 // ============================================================================
-// Touchscreen & BOOT Button Input Handling
+// Input Handling
 // ============================================================================
 void applyDisplayConfig() {
   tft.setRotation(gRotation);
@@ -1235,9 +1349,10 @@ void applyDisplayConfig() {
   ts.setRotation(gRotation);
 }
 
-void switchPage() {
-  gPage = (gPage == PAGE_DRIVE) ? PAGE_PHEV : PAGE_DRIVE;
-  prefs.putUChar("page", gPage);
+void switchMainPage() {
+  gView = (gView == VIEW_DRIVE) ? VIEW_PHEV : VIEW_DRIVE;
+  gLastMainPage = gView;
+  prefs.putUChar("page", gView);
   drawStaticDashboard();
 }
 
@@ -1253,25 +1368,34 @@ void handleTouch() {
   int tx = constrain(map(p.x, 200, 3750, 0, 320), 0, 319);
   int ty = constrain(map(p.y, 240, 3800, 0, 240), 0, 239);
 
-  if (gSettingsOpen) {
-    if (ty >= 38 && ty <= 80) {
+  if (gView == VIEW_DIAG) {
+    gView = gLastMainPage;
+    drawStaticDashboard();
+    return;
+  }
+
+  if (gView == VIEW_SETTINGS) {
+    if (ty >= 32 && ty <= 70) {
       gRotation = (gRotation == 1) ? 3 : 1;
       prefs.putUChar("rot", gRotation);
       applyDisplayConfig();
       drawSettingsScreen();
-    } else if (ty >= 84 && ty <= 126) {
+    } else if (ty >= 72 && ty <= 110) {
       gInvertColor = !gInvertColor;
       prefs.putBool("inv", gInvertColor);
       applyDisplayConfig();
       drawSettingsScreen();
-    } else if (ty >= 130 && ty <= 172) {
+    } else if (ty >= 112 && ty <= 150) {
       gDemoMode = false;
       prefs.putBool("demo", false);
       gForceReconnect = true;
-      gSettingsOpen = false;
+      gView = gLastMainPage;
       drawStaticDashboard();
-    } else if (ty >= 178) {
-      gSettingsOpen = false;
+    } else if (ty >= 152 && ty <= 190) {
+      gView = VIEW_DIAG;
+      drawDiagScreen(readObdSnapshot());
+    } else if (ty >= 194) {
+      gView = gLastMainPage;
       drawStaticDashboard();
     }
     return;
@@ -1279,20 +1403,16 @@ void handleTouch() {
 
   // Dashboard touch zones
   if (ty <= 40 && tx >= 175 && tx < 228) {
-    // [PHEV / DRV] button
-    switchPage();
+    switchMainPage();
   } else if (ty <= 40 && tx >= 228 && tx < 276) {
-    // [DEMO / LIVE] button
     gDemoMode = !gDemoMode;
     prefs.putBool("demo", gDemoMode);
     invalidateCache();
   } else if (ty <= 40 && tx >= 276) {
-    // [CFG] button
-    gSettingsOpen = true;
+    gView = VIEW_SETTINGS;
     drawSettingsScreen();
   } else if (ty > 48) {
-    // Tap anywhere on the gauge body to flip easily between DRIVE and PHEV Battery pages while driving!
-    switchPage();
+    switchMainPage();
   }
 }
 
@@ -1311,15 +1431,16 @@ void handleBootButton() {
     gInvertColor = !gInvertColor;
     prefs.putBool("inv", gInvertColor);
     applyDisplayConfig();
-    if (gSettingsOpen) drawSettingsScreen();
+    if (gView == VIEW_SETTINGS) drawSettingsScreen();
+    else if (gView == VIEW_DIAG) drawDiagScreen(readObdSnapshot());
     else drawStaticDashboard();
   } else if (!pressed && wasPressed) {
     wasPressed = false;
     if (!longHandled && (millis() - pressStartMs > 50)) {
       gDemoMode = !gDemoMode;
       prefs.putBool("demo", gDemoMode);
-      if (gSettingsOpen) {
-        gSettingsOpen = false;
+      if (gView == VIEW_SETTINGS || gView == VIEW_DIAG) {
+        gView = gLastMainPage;
         drawStaticDashboard();
       } else {
         invalidateCache();
@@ -1329,12 +1450,12 @@ void handleBootButton() {
 }
 
 // ============================================================================
-// Arduino Setup & Loop
+// Setup & Loop
 // ============================================================================
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n=== Mitsubishi Outlander PHEV (TH GG3W) CYD Gauge Starting ===");
+  Serial.println("\n=== Mitsubishi Outlander PHEV (TH GG3W) CYD Gauge v2 ===");
 
   pinMode(TFT_BL_PIN, OUTPUT);
   digitalWrite(TFT_BL_PIN, HIGH);
@@ -1346,11 +1467,12 @@ void setup() {
   setRgbLed(false, false, false);
 
   prefs.begin("cyd_ophev", false);
-  gRotation    = prefs.getUChar("rot", 1);
-  gInvertColor = prefs.getBool("inv", false);
-  gDemoMode    = prefs.getBool("demo", true);
-  gPage        = prefs.getUChar("page", PAGE_DRIVE);
-  if (gPage > PAGE_PHEV) gPage = PAGE_DRIVE;
+  gRotation     = prefs.getUChar("rot", 1);
+  gInvertColor  = prefs.getBool("inv", false);
+  gDemoMode     = prefs.getBool("demo", true);
+  gLastMainPage = prefs.getUChar("page", VIEW_DRIVE);
+  if (gLastMainPage > VIEW_PHEV) gLastMainPage = VIEW_DRIVE;
+  gView = gLastMainPage;
 
   tft.init();
   applyDisplayConfig();
@@ -1358,13 +1480,12 @@ void setup() {
   bigSprite.setColorDepth(16);
   bigSprite.createSprite(142, 48);
   smallSprite.setColorDepth(16);
-  smallSprite.createSprite(90, 24);
+  smallSprite.createSprite(135, 24);
 
   touchSPI.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);
   ts.begin(touchSPI);
   ts.setRotation(gRotation);
 
-  // Outlander PHEV Thailand Splash Screen
   tft.fillScreen(COL_BG);
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(COL_RED, COL_BG);
@@ -1372,21 +1493,14 @@ void setup() {
   tft.setTextColor(COL_CYAN, COL_BG);
   tft.drawString("OUTLANDER PHEV", 160, 108, 4);
   tft.setTextColor(COL_TEXT_DIM, COL_BG);
-  tft.drawString("Thailand 2.4L GG3W (13.8kWh / 46Ah)", 160, 140, 2);
+  tft.drawString("Thailand 2.4L GG3W (v2 + DIAG)", 160, 140, 2);
   tft.setTextColor(COL_GREEN, COL_BG);
   tft.drawString("Tap screen: DRIVE <-> PHEV BAT", 160, 170, 2);
-  delay(1600);
+  delay(1400);
 
   drawStaticDashboard();
 
-  xTaskCreatePinnedToCore(
-      obdTask,
-      "obdTask",
-      8192,
-      nullptr,
-      1,
-      nullptr,
-      0);
+  xTaskCreatePinnedToCore(obdTask, "obdTask", 8192, nullptr, 1, nullptr, 0);
 }
 
 void loop() {
@@ -1394,10 +1508,19 @@ void loop() {
   handleBootButton();
 
   static uint32_t lastFrameMs = 0;
-  if (!gSettingsOpen && (millis() - lastFrameMs >= 80)) {
-    lastFrameMs = millis();
-    ObdData snap = gDemoMode ? generateDemoData() : readObdSnapshot();
-    updateDashboard(snap);
+  static uint32_t lastDiagMs = 0;
+
+  if (gView == VIEW_DIAG) {
+    if (millis() - lastDiagMs >= 1000) {
+      lastDiagMs = millis();
+      drawDiagScreen(readObdSnapshot());
+    }
+  } else if (gView == VIEW_DRIVE || gView == VIEW_PHEV) {
+    if (millis() - lastFrameMs >= 80) {
+      lastFrameMs = millis();
+      ObdData snap = gDemoMode ? generateDemoData() : readObdSnapshot();
+      updateDashboard(snap);
+    }
   }
   delay(10);
 }
