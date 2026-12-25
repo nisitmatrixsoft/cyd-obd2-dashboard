@@ -1,7 +1,7 @@
 {
-  "version": "4.2.0",
-  "released": "2026-12-25",
-  "notes": "Full Mobile Web Config Portal (Brightness PWM, Rotation, Startup Page, ELM327 Target/PIN/FC, PHEV Calibration, Warnings & LED) + Wi-Fi OTA",
+  "version": "4.2.1",
+  "released": "2026-12-26",
+  "notes": "Fix PWM backlight init order after tft.init() + add versioned obd2_cyd_ili9341_v421_merged.bin filename",
   "files": {
     "cyd_ili9341": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd_ili9341_ota.bin",
     "cyd2usb_st7789": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd2usb_st7789_ota.bin"

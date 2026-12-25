@@ -2308,8 +2308,8 @@ void setup() {
   if (gLastMainPage > VIEW_CHASSIS) gLastMainPage = VIEW_DRIVE;
   gView = gLastMainPage;
 
-  initBacklightPwm(gCfg.brightness);
   tft.init();
+  initBacklightPwm(gCfg.brightness);
   applyDisplayConfig();
 
   touchSPI.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);
