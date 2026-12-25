@@ -1,0 +1,9 @@
+{
+  "version": "4.1.0",
+  "released": "2026-12-25",
+  "notes": "Wi-Fi OTA Auto-Update (GitHub) + Mobile Web Upload Portal (OUTLANDER-OTA) + Dual-Slot 1.94MB OTA Partitions",
+  "files": {
+    "cyd_ili9341": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd_ili9341_ota.bin",
+    "cyd2usb_st7789": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd2usb_st7789_ota.bin"
+  }
+}

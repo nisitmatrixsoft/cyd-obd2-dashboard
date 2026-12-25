@@ -5,6 +5,7 @@
 #include <BluetoothSerial.h>
 #include <Preferences.h>
 #include <math.h>
+#include "ota_manager.h"
 
 // ============================================================================
 // Hardware Pinout: ESP32-2432S028 (CYD / HW-458)
@@ -2057,21 +2058,31 @@ void drawSettingsScreen() {
   tft.fillRect(0, 0, 320, 26, COL_HEADER);
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(COL_CYAN, COL_HEADER);
-  tft.drawString("OUTLANDER PHEV TH - SETTINGS", 160, 13, 2);
+  tft.drawString("OUTLANDER PHEV - CFG v" FW_VERSION, 160, 13, 2);
 
-  auto drawBtn = [](int x, int y, int w, int h, const char* label, uint16_t bg) {
+  auto drawBtn = [](int x, int y, int w, int h, const char* label, uint16_t bg, uint16_t border = COL_CARD_BORDER) {
     tft.fillRoundRect(x, y, w, h, 7, bg);
-    tft.drawRoundRect(x, y, w, h, 7, COL_CARD_BORDER);
+    tft.drawRoundRect(x, y, w, h, 7, border);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(COL_TEXT_MAIN, bg);
     tft.drawString(label, x + w / 2, y + h / 2, 2);
   };
 
-  drawBtn(16,  34, 288, 34, gRotation == 1 ? "ROTATE 180 DEG  (NORMAL)" : "ROTATE 180 DEG  (FLIPPED)", COL_CARD);
-  drawBtn(16,  74, 288, 34, gInvertColor   ? "INVERT COLORS   (ON)"     : "INVERT COLORS   (OFF)",     COL_CARD);
-  drawBtn(16, 114, 288, 34, "RESCAN / RECONNECT ELM327", 0x1A68);
-  drawBtn(16, 154, 288, 34, "OBD RAW DIAGNOSTICS",       0x4208);
-  drawBtn(16, 196, 288, 36, "BACK TO DASHBOARD",         0x04A3);
+  // Row 1: Display rotation & color invert (side by side)
+  drawBtn(12,  32, 144, 34, gRotation == 1 ? "ROT: NORMAL" : "ROT: FLIP180", COL_CARD);
+  drawBtn(164, 32, 144, 34, gInvertColor   ? "INVERT: ON"  : "INVERT: OFF",  COL_CARD);
+
+  // Row 2: Wi-Fi Auto-Update & Web OTA Portal
+  drawBtn(12,  72, 296, 34, "WIFI UPDATE / OTA (v" FW_VERSION ")", 0x0326, COL_CYAN);
+
+  // Row 3: Rescan ELM327
+  drawBtn(12, 112, 296, 34, "RESCAN / RECONNECT ELM327", 0x1A68);
+
+  // Row 4: OBD Raw Diagnostics
+  drawBtn(12, 152, 296, 34, "OBD RAW DIAGNOSTICS", 0x4208);
+
+  // Row 5: Back
+  drawBtn(12, 194, 296, 36, "BACK TO DASHBOARD", 0x04A3);
 }
 
 void drawDiagScreen(const ObdData& d) {
@@ -2079,7 +2090,7 @@ void drawDiagScreen(const ObdData& d) {
   tft.fillRect(0, 0, 320, 24, COL_HEADER);
   tft.setTextDatum(ML_DATUM);
   tft.setTextColor(COL_CYAN, COL_HEADER);
-  tft.drawString("OBD RAW DIAG v4 (Tap to Back)", 8, 12, 2);
+  tft.drawString("OBD RAW DIAG v" FW_VERSION " (Tap Back)", 8, 12, 2);
 
   int y = 32;
   auto row = [&](const char* k, const char* v, uint16_t vc) {
@@ -2145,26 +2156,35 @@ void handleTouch() {
   }
 
   if (gView == VIEW_SETTINGS) {
-    if (ty >= 32 && ty <= 70) {
-      gRotation = (gRotation == 1) ? 3 : 1;
-      prefs.putUChar("rot", gRotation);
+    if (ty >= 30 && ty <= 68) {
+      if (tx < 160) {
+        gRotation = (gRotation == 1) ? 3 : 1;
+        prefs.putUChar("rot", gRotation);
+      } else {
+        gInvertColor = !gInvertColor;
+        prefs.putBool("inv", gInvertColor);
+      }
       applyDisplayConfig();
       drawSettingsScreen();
-    } else if (ty >= 72 && ty <= 110) {
-      gInvertColor = !gInvertColor;
-      prefs.putBool("inv", gInvertColor);
-      applyDisplayConfig();
-      drawSettingsScreen();
-    } else if (ty >= 112 && ty <= 150) {
+    } else if (ty >= 70 && ty <= 108) {
+      // Reboot into isolated Wi-Fi OTA mode (frees 100% RAM from Bluetooth stack)
+      tft.fillScreen(COL_BG);
+      tft.setTextDatum(MC_DATUM);
+      tft.setTextColor(COL_CYAN, COL_BG);
+      tft.drawString("Entering Wi-Fi OTA Mode...", 160, 120, 2);
+      prefs.putBool("ota_req", true);
+      delay(200);
+      ESP.restart();
+    } else if (ty >= 110 && ty <= 148) {
       gDemoMode = false;
       prefs.putBool("demo", false);
       gForceReconnect = true;
       gView = gLastMainPage;
       drawStaticDashboard();
-    } else if (ty >= 152 && ty <= 190) {
+    } else if (ty >= 150 && ty <= 188) {
       gView = VIEW_DIAG;
       drawDiagScreen(readObdSnapshot());
-    } else if (ty >= 194) {
+    } else if (ty >= 192) {
       gView = gLastMainPage;
       drawStaticDashboard();
     }
@@ -2224,7 +2244,7 @@ void handleBootButton() {
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n=== Mitsubishi Outlander PHEV (TH GG3W) CYD Gauge v4 (5-Page) ===");
+  Serial.println("\n=== Mitsubishi Outlander PHEV (TH GG3W) CYD Gauge v" FW_VERSION " ===");
 
   pinMode(TFT_BL_PIN, OUTPUT);
   digitalWrite(TFT_BL_PIN, HIGH);
@@ -2246,16 +2266,21 @@ void setup() {
   tft.init();
   applyDisplayConfig();
 
+  touchSPI.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);
+  ts.begin(touchSPI);
+  ts.setRotation(gRotation);
+
+  // Reboot-isolated Wi-Fi OTA mode (runs BEFORE Bluetooth/sprites to guarantee full TLS RAM)
+  if (prefs.getBool("ota_req", false) || digitalRead(BOOT_BTN_PIN) == LOW) {
+    OtaManager::runOtaBootMode(tft, ts, prefs, BOOT_BTN_PIN);
+  }
+
   bigSprite.setColorDepth(16);
   bigSprite.createSprite(142, 46);
   smallSprite.setColorDepth(16);
   smallSprite.createSprite(135, 24);
   radarSprite.setColorDepth(16);
   radarSprite.createSprite(84, 84);
-
-  touchSPI.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);
-  ts.begin(touchSPI);
-  ts.setRotation(gRotation);
 
   tft.fillScreen(COL_BG);
   tft.setTextDatum(MC_DATUM);
@@ -2264,7 +2289,7 @@ void setup() {
   tft.setTextColor(COL_CYAN, COL_BG);
   tft.drawString("OUTLANDER PHEV", 160, 106, 4);
   tft.setTextColor(COL_TEXT_DIM, COL_BG);
-  tft.drawString("Thailand GG3W 2.4L (v4 5-Page)", 160, 138, 2);
+  tft.drawString("Thailand GG3W 2.4L (v" FW_VERSION " OTA)", 160, 138, 2);
   tft.setTextColor(COL_GREEN, COL_BG);
   tft.drawString("DRIVE | BATT | DETAIL | 80C | S-AWC", 160, 168, 1);
   delay(1500);
