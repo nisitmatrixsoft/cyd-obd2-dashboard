@@ -9,9 +9,10 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Update.h>
+#include "app_config.h"
 
 #ifndef FW_VERSION
-#define FW_VERSION "4.1.0"
+#define FW_VERSION "4.2.0"
 #endif
 
 #ifndef OTA_REPO_RAW_BASE
@@ -42,11 +43,14 @@ static const uint16_t C_BAR_BG = 0x2125;
 
 static TFT_eSPI*            gTft = nullptr;
 static XPT2046_Touchscreen* gTs  = nullptr;
+static Preferences*         gMainPrefs = nullptr;
+static AppConfig*           gCfg = nullptr;
 static WebServer            gServer(80);
 static String               gWifiSsid;
 static String               gWifiPass;
 static String               gGhToken;
 static String               gLastMsg = "Ready";
+static String               gActiveTab = "cfg";
 static bool                 gTriggerGithubCheck = false;
 static bool                 gUploadOk = false;
 static String               gUploadErr = "";
@@ -66,6 +70,14 @@ static String extractJsonString(const String& json, const char* key) {
   return json.substring(q1 + 1, q2);
 }
 
+static void applyDisplayLive() {
+  if (!gTft || !gTs || !gCfg) return;
+  gTft->setRotation(gCfg->rotation);
+  gTft->invertDisplay(gCfg->invertColor);
+  gTs->setRotation(gCfg->rotation);
+  applyBacklightPct(gCfg->brightness);
+}
+
 static void drawProgress(int pct, const char* line1, const char* line2 = "") {
   if (!gTft) return;
   pct = constrain(pct, 0, 100);
@@ -79,97 +91,113 @@ static void drawProgress(int pct, const char* line1, const char* line2 = "") {
     gTft->drawString(line2, 160, 106, 1);
   }
 
-  gTft->fillRoundRect(20, 118, 280, 12, 4, C_BAR_BG);
+  gTft->fillRoundRect(20, 117, 280, 12, 4, C_BAR_BG);
   int fw = (280 * pct) / 100;
-  if (fw > 3) gTft->fillRoundRect(20, 118, fw, 12, 4, C_GREEN);
+  if (fw > 0) gTft->fillRoundRect(20, 117, fw, 12, 4, C_GREEN);
 
-  char pTxt[8];
-  snprintf(pTxt, sizeof(pTxt), "%d%%", pct);
+  char pbuf[8];
+  snprintf(pbuf, sizeof(pbuf), "%d%%", pct);
   gTft->setTextColor(C_WHITE, C_CARD);
-  gTft->drawString(pTxt, 160, 146, 2);
+  gTft->drawString(pbuf, 160, 123, 1);
 }
 
-static void drawOtaPortalScreen(const String& statusLine, uint16_t statusCol) {
+static void drawOtaPortalScreen(const String& statusMsg, uint16_t statusCol = C_AMBER) {
   if (!gTft) return;
   gTft->fillScreen(C_BG);
   gTft->fillRect(0, 0, 320, 26, C_HDR);
-  gTft->setTextDatum(ML_DATUM);
+  gTft->setTextDatum(MC_DATUM);
   gTft->setTextColor(C_CYAN, C_HDR);
-  gTft->drawString("WIFI OTA UPDATE  v" FW_VERSION, 10, 13, 2);
+  gTft->drawString("WEB CONFIG & WIFI OTA  v" FW_VERSION, 160, 13, 2);
 
-  // Info Card (y: 34..180)
-  gTft->fillRoundRect(8, 34, 304, 146, 7, C_CARD);
-  gTft->drawRoundRect(8, 34, 304, 146, 7, C_BORDER);
+  // Info Card
+  gTft->fillRoundRect(8, 32, 304, 150, 7, C_CARD);
+  gTft->drawRoundRect(8, 32, 304, 150, 7, C_BORDER);
 
   gTft->setTextDatum(TL_DATUM);
-  gTft->setTextColor(statusCol, C_CARD);
-  gTft->drawString(statusLine.substring(0, 34), 16, 42, 2);
-
-  gTft->setTextColor(C_AMBER, C_CARD);
-  gTft->drawString("AP Wi-Fi: OUTLANDER-OTA", 16, 68, 2);
   gTft->setTextColor(C_DIM, C_CARD);
-  gTft->drawString("Pass: 12345678  |  http://192.168.4.1", 16, 88, 1);
+  gTft->drawString("Status:", 16, 40, 2);
+  gTft->setTextColor(statusCol, C_CARD);
+  gTft->drawString(statusMsg.substring(0, 28), 72, 40, 2);
 
+  gTft->drawFastHLine(16, 63, 288, C_BORDER);
+
+  // AP Info
+  gTft->setTextColor(C_AMBER, C_CARD);
+  gTft->drawString("1) Phone Wi-Fi: OUTLANDER-OTA", 16, 70, 2);
+  gTft->setTextColor(C_WHITE, C_CARD);
+  gTft->drawString("   Pass: 12345678", 16, 90, 2);
+  gTft->setTextColor(C_CYAN, C_CARD);
+  gTft->drawString("2) Browser: http://192.168.4.1", 16, 112, 2);
+
+  gTft->drawFastHLine(16, 135, 288, C_BORDER);
+
+  // STA Info
+  gTft->setTextColor(C_DIM, C_CARD);
   if (WiFi.status() == WL_CONNECTED) {
-    String lan = String("LAN: http://") + WiFi.localIP().toString();
+    String ipLine = "LAN: http://" + WiFi.localIP().toString();
     gTft->setTextColor(C_GREEN, C_CARD);
-    gTft->drawString(lan, 16, 106, 2);
+    gTft->drawString(ipLine, 16, 143, 2);
   } else if (gWifiSsid.length() > 0) {
-    gTft->setTextColor(C_RED, C_CARD);
-    gTft->drawString("Wi-Fi not connected: " + gWifiSsid.substring(0, 16), 16, 106, 1);
+    gTft->drawString("Wi-Fi: " + gWifiSsid.substring(0, 22), 16, 143, 2);
   } else {
-    gTft->setTextColor(C_DIM, C_CARD);
-    gTft->drawString("Connect phone to OUTLANDER-OTA to setup", 16, 106, 1);
+    gTft->drawString("Config Display / Car / ELM / OTA", 16, 143, 2);
   }
 
   gTft->setTextColor(C_DIM, C_CARD);
-  gTft->drawString("Variant: " BOARD_VARIANT, 16, 132, 1);
-  gTft->drawString(gGhToken.length() > 0 ? "GitHub Token: SAVED (Private OK)" : "GitHub Token: NONE (Public/Web Upload)", 16, 148, 1);
-  gTft->drawString("Open Chrome on Android to setup or upload .bin", 16, 164, 1);
+  if (gCfg) {
+    char cfgSum[44];
+    snprintf(cfgSum, sizeof(cfgSum), "BL:%d%% | %.1fAh | %.1fkm/kWh | %s",
+             gCfg->brightness, gCfg->nominalAh, gCfg->kmPerKwh, gCfg->demoMode ? "DEMO" : "LIVE");
+    gTft->drawString(cfgSum, 16, 165, 1);
+  }
 
-  // Bottom 2 Touch Buttons (y: 190..232)
+  // Bottom touch buttons
   gTft->fillRoundRect(8, 190, 148, 42, 7, 0x1A68);
-  gTft->drawRoundRect(8, 190, 148, 42, 7, C_BORDER);
+  gTft->drawRoundRect(8, 190, 148, 42, 7, C_CYAN);
   gTft->setTextDatum(MC_DATUM);
   gTft->setTextColor(C_WHITE, 0x1A68);
   gTft->drawString("CHECK GITHUB", 82, 211, 2);
 
-  gTft->fillRoundRect(164, 190, 148, 42, 7, 0x8800);
-  gTft->drawRoundRect(164, 190, 148, 42, 7, C_BORDER);
-  gTft->setTextColor(C_WHITE, 0x8800);
+  gTft->fillRoundRect(164, 190, 148, 42, 7, 0x04A3);
+  gTft->drawRoundRect(164, 190, 148, 42, 7, C_GREEN);
+  gTft->setTextColor(C_WHITE, 0x04A3);
   gTft->drawString("EXIT TO OBD2", 238, 211, 2);
 }
 
-static bool connectSavedWifi(uint32_t timeoutMs = 11000) {
+static bool connectSavedWifi(uint32_t timeoutMs = 10000) {
   if (gWifiSsid.length() == 0) return false;
   if (WiFi.status() == WL_CONNECTED) return true;
 
-  drawOtaPortalScreen("Connecting Wi-Fi...", C_AMBER);
-  WiFi.begin(gWifiSsid.c_str(), gWifiPass.c_str());
+  drawOtaPortalScreen("Connecting Wi-Fi...", C_CYAN);
+  drawProgress(5, "Connecting Wi-Fi...", gWifiSsid.c_str());
 
-  uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - start < timeoutMs)) {
-    int pct = map((int)(millis() - start), 0, (int)timeoutMs, 5, 95);
-    drawProgress(pct, "Connecting Wi-Fi...", gWifiSsid.c_str());
-    delay(250);
+  WiFi.begin(gWifiSsid.c_str(), gWifiPass.c_str());
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < timeoutMs) {
+    gServer.handleClient();
+    delay(100);
   }
   return WiFi.status() == WL_CONNECTED;
 }
 
 static bool performGithubAutoUpdate(bool forceFlash = false) {
-  if (WiFi.status() != WL_CONNECTED) {
-    if (!connectSavedWifi(10000)) {
-      gLastMsg = "Wi-Fi connect failed";
-      drawOtaPortalScreen(gLastMsg, C_RED);
-      return false;
-    }
+  if (gWifiSsid.length() == 0) {
+    gLastMsg = "Set Wi-Fi in Web Portal first";
+    drawOtaPortalScreen(gLastMsg, C_AMBER);
+    return false;
+  }
+
+  if (!connectSavedWifi(11000)) {
+    gLastMsg = "Wi-Fi failed (use 2.4GHz)";
+    drawOtaPortalScreen(gLastMsg, C_RED);
+    return false;
   }
 
   drawOtaPortalScreen("Checking GitHub...", C_CYAN);
   drawProgress(10, "Checking GitHub...", "version.json");
 
   WiFiClientSecure client;
-  client.setInsecure();
+  client.setInsecure(); // Skip root CA pinning to save Flash & avoid CA expiry
 
   HTTPClient http;
   String verUrl = String(OTA_REPO_RAW_BASE) + "/version.json";
@@ -213,7 +241,7 @@ static bool performGithubAutoUpdate(bool forceFlash = false) {
     return false;
   }
 
-  // Newer version found -> Stream OTA binary directly to alternate flash slot!
+  // Newer version found -> Stream OTA binary directly to alternate flash slot
   String binUrl = String(OTA_REPO_RAW_BASE) + "/" + OTA_BIN_NAME;
   String hdrMsg = "Updating -> v" + remoteVer;
   drawProgress(15, hdrMsg.c_str(), OTA_BIN_NAME);
@@ -324,73 +352,208 @@ static String htmlEscape(const String& s) {
     else if (c == '<') out += "&lt;";
     else if (c == '>') out += "&gt;";
     else if (c == '"') out += "&quot;";
+    else if (c == '\'') out += "&#39;";
     else out += c;
   }
   return out;
 }
 
-static String buildPortalHtml() {
-  String lanIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Not connected";
-  String html = F(
-    "<!DOCTYPE html><html><head><meta charset='UTF-8'>"
-    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>Outlander PHEV OTA</title><style>"
-    "body{font-family:system-ui,sans-serif;background:#0b111a;color:#e6edf3;margin:0;padding:16px;}"
-    ".wrap{max-width:440px;margin:0 auto;}"
-    ".card{background:#121b28;border:1px solid #26354a;border-radius:12px;padding:14px;margin-bottom:14px;}"
-    "h2{margin:0 0 6px;color:#00e5ff;font-size:18px;}h3{margin:0 0 10px;font-size:15px;color:#58f287;}"
-    ".meta{font-size:12px;color:#93a4b8;line-height:1.6;}"
-    "label{display:block;font-size:12px;color:#93a4b8;margin:8px 0 4px;}"
-    "input[type=text],input[type=password],input[type=file]{width:100%;box-sizing:border-box;padding:10px;"
-    "border-radius:8px;border:1px solid #30425a;background:#0a0f17;color:#fff;font-size:14px;}"
-    "button{width:100%;margin-top:10px;padding:11px;border:0;border-radius:8px;font-weight:700;font-size:14px;cursor:pointer;}"
-    ".b1{background:#00c853;color:#000;}.b2{background:#00b0ff;color:#000;}.b3{background:#ff9100;color:#000;}.b4{background:#d50000;color:#fff;}"
-    ".status{padding:8px 10px;border-radius:8px;background:#0a0f17;border:1px solid #2c3e55;font-size:13px;color:#ffd54f;margin-top:8px;}"
-    "</style></head><body><div class='wrap'>"
-    "<div class='card'><h2>Outlander PHEV CYD OTA</h2><div class='meta'>"
-    "Firmware: <b>v" FW_VERSION "</b> (" BOARD_VARIANT ")<br>"
-  );
-  html += "Wi-Fi LAN IP: <b>" + lanIp + "</b><br>Target OTA file: <code>" OTA_BIN_NAME "</code></div>";
-  html += "<div class='status'>Status: " + htmlEscape(gLastMsg) + "</div></div>";
-
-  // Card 1: Wi-Fi + GitHub Auto-Update
-  html += F("<div class='card'><h3>1. Wi-Fi &amp; GitHub Auto-Update</h3>"
-            "<form method='POST' action='/save'>"
-            "<label>Wi-Fi Name (2.4 GHz / Hotspot)</label><input type='text' name='ssid' value='");
-  html += htmlEscape(gWifiSsid);
-  html += F("' placeholder='Wi-Fi SSID'>"
-            "<label>Wi-Fi Password</label><input type='password' name='pass' value='");
-  html += htmlEscape(gWifiPass);
-  html += F("' placeholder='Wi-Fi Password'>"
-            "<label>GitHub Read-Only Token (only needed if repo is Private)</label>"
-            "<input type='password' name='token' value='");
-  html += htmlEscape(gGhToken);
-  html += F("' placeholder='github_pat_... (leave blank if Public)'>"
-            "<button class='b1' type='submit'>Save &amp; Check GitHub Update</button></form>"
-            "<form method='POST' action='/check'><button class='b2' type='submit'>Check GitHub Update Now</button></form></div>");
-
-  // Card 2: Manual Web OTA Upload
-  html += F("<div class='card'><h3>2. Manual Wi-Fi Upload (.bin)</h3>"
-            "<div class='meta'>Select <b>" OTA_BIN_NAME "</b> (do NOT upload *_merged.bin)</div>"
-            "<form method='POST' action='/upload' enctype='multipart/form-data'>"
-            "<input type='file' name='firmware' accept='.bin' required>"
-            "<button class='b3' type='submit'>Upload Firmware via Wi-Fi</button></form></div>");
-
-  // Card 3: Exit back to OBD2
-  html += F("<div class='card'><form method='POST' action='/reboot'>"
-            "<button class='b4' type='submit'>Exit OTA &amp; Reboot to OBD2</button></form></div>"
-            "</div></body></html>");
-  return html;
+static String formatSavedMac() {
+  if (!gMainPrefs) return "None";
+  uint8_t mac[6] = {0};
+  if (gMainPrefs->getBytes("bt_mac", mac, 6) != 6) return "None (Auto Scan)";
+  char buf[20];
+  snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  return String(buf);
 }
 
-static void runOtaBootMode(TFT_eSPI& tft, XPT2046_Touchscreen& ts, Preferences& mainPrefs, uint8_t bootBtnPin) {
-  gTft = &tft;
-  gTs  = &ts;
+static String optSel(bool cond) {
+  return cond ? " selected" : "";
+}
 
-  // Clear one-shot OTA request flag so next reboot always returns to normal OBD2 mode!
+static String chkSel(bool cond) {
+  return cond ? " checked" : "";
+}
+
+static String buildPortalHtml() {
+  AppConfig c = gCfg ? *gCfg : AppConfig();
+  String lanIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Not connected";
+  bool isOtaTab = (gActiveTab == "ota");
+
+  String h;
+  h.reserve(9200);
+  h += F(
+    "<!DOCTYPE html><html><head><meta charset='UTF-8'>"
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>Outlander PHEV Web Setup</title><style>"
+    "*{box-sizing:border-box}"
+    "body{font-family:system-ui,-apple-system,sans-serif;background:#0b111a;color:#e6edf3;margin:0;padding:12px}"
+    ".wrap{max-width:480px;margin:0 auto}"
+    ".hdr{background:#121b28;border:1px solid #26354a;border-radius:12px;padding:12px 14px;margin-bottom:10px}"
+    "h2{margin:0 0 4px;color:#00e5ff;font-size:18px}h3{margin:0 0 8px;font-size:14px;color:#58f287;border-bottom:1px solid #1f2e42;padding-bottom:5px}"
+    ".meta{font-size:12px;color:#93a4b8;line-height:1.5}"
+    ".status{padding:7px 10px;border-radius:8px;background:#090f17;border:1px solid #2c3e55;font-size:12px;color:#ffd54f;margin-top:8px}"
+    ".tabs{display:flex;gap:8px;margin-bottom:10px}"
+    ".tab{flex:1;padding:10px;border-radius:10px;border:1px solid #26354a;background:#121b28;color:#93a4b8;font-weight:700;font-size:14px;cursor:pointer}"
+    ".tab.act{background:#00e5ff;color:#000;border-color:#00e5ff}"
+    ".pane{display:none}.pane.act{display:block}"
+    ".card{background:#121b28;border:1px solid #26354a;border-radius:12px;padding:12px 14px;margin-bottom:10px}"
+    ".grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}"
+    "label{display:block;font-size:12px;color:#9db0c7;margin:7px 0 3px}"
+    "input[type=text],input[type=password],input[type=number],input[type=file],select{"
+    "width:100%;padding:9px 10px;border-radius:8px;border:1px solid #30425a;background:#090f17;color:#fff;font-size:14px}"
+    "input[type=range]{width:100%;accent-color:#00e5ff}"
+    ".chk{display:flex;align-items:center;gap:8px;margin-top:9px;font-size:13px;color:#e6edf3}"
+    ".chk input{width:18px;height:18px;accent-color:#00e5ff}"
+    "button{width:100%;margin-top:9px;padding:11px;border:0;border-radius:8px;font-weight:700;font-size:14px;cursor:pointer}"
+    ".b1{background:#00c853;color:#000}.b2{background:#00b0ff;color:#000}.b3{background:#ff9100;color:#000}"
+    ".b4{background:#d50000;color:#fff}.b5{background:#26354a;color:#e6edf3}"
+    ".rowbtn{display:flex;gap:8px}.rowbtn button{flex:1}"
+    ".hint{font-size:11px;color:#7d91a8;margin-top:3px}"
+    "</style></head><body><div class='wrap'>"
+    "<div class='hdr'><h2>Outlander PHEV CYD Setup</h2><div class='meta'>"
+    "Firmware: <b>v" FW_VERSION "</b> (" BOARD_VARIANT ")<br>"
+  );
+  h += "LAN IP: <b>" + lanIp + "</b> &bull; Saved ELM MAC: <code>" + formatSavedMac() + "</code></div>";
+  h += "<div class='status'>Status: " + htmlEscape(gLastMsg) + "</div></div>";
+
+  // Tab bar
+  h += String("<div class='tabs'>")
+     + "<button type='button' id='tb_cfg' class='tab" + (isOtaTab ? "" : " act") + "' onclick=\"sw('cfg')\">Settings</button>"
+     + "<button type='button' id='tb_ota' class='tab" + (isOtaTab ? " act" : "") + "' onclick=\"sw('ota')\">Wi-Fi OTA</button>"
+     + "</div>";
+
+  // ============================
+  // TAB 1: SETTINGS
+  // ============================
+  h += String("<div id='p_cfg' class='pane") + (isOtaTab ? "" : " act") + "'>";
+  h += F("<form method='POST' action='/save_cfg'>");
+
+  // Card 1: Display & Startup
+  h += F("<div class='card'><h3>1. Display &amp; Startup</h3>");
+  h += "<label>Backlight Brightness: <b id='blv'>" + String(c.brightness) + "%</b></label>";
+  h += "<input type='range' name='bright' min='10' max='100' step='5' value='" + String(c.brightness)
+     + "' oninput=\"document.getElementById('blv').innerText=this.value+'%'\">";
+
+  h += F("<div class='grid2'><div><label>Rotation</label><select name='rot'>");
+  h += "<option value='1'" + optSel(c.rotation == 1) + ">Normal (USB Right)</option>";
+  h += "<option value='3'" + optSel(c.rotation == 3) + ">Flip 180 (USB Left)</option></select></div>";
+
+  h += F("<div><label>Startup Mode</label><select name='demo'>");
+  h += "<option value='0'" + optSel(!c.demoMode) + ">LIVE (ELM327)</option>";
+  h += "<option value='1'" + optSel(c.demoMode) + ">DEMO (Simulation)</option></select></div></div>";
+
+  h += F("<label>Default Startup Page</label><select name='page'>");
+  h += "<option value='0'" + optSel(c.startPage == 0) + ">P1: DRIVE (Speedometer, EV Range, RPM)</option>";
+  h += "<option value='1'" + optSel(c.startPage == 1) + ">P2: EV BATT (SOC, kWh, SOH, Pack V)</option>";
+  h += "<option value='2'" + optSel(c.startPage == 2) + ">P3: BAT DETAIL (Cells, Res, kW, AC Count)</option>";
+  h += "<option value='3'" + optSel(c.startPage == 3) + ">P4: 80 CELLS (Voltage Bar Chart)</option>";
+  h += "<option value='4'" + optSel(c.startPage == 4) + ">P5: S-AWC &amp; CHASSIS (Gear, B0-B5, G-Force)</option></select>";
+
+  h += "<label class='chk'><input type='checkbox' name='inv' value='1'" + chkSel(c.invertColor)
+     + "> Invert Display Colors</label></div>";
+
+  // Card 2: ELM327 Bluetooth & CAN
+  h += F("<div class='card'><h3>2. ELM327 Bluetooth &amp; CAN</h3>");
+  h += "<label>ELM327 Target Name or MAC (blank = Auto Scan)</label>";
+  h += "<input type='text' name='bt_tgt' value='" + htmlEscape(c.btTarget)
+     + "' placeholder='e.g. OBDII, V-LINK or AA:BB:CC:DD:EE:FF'>";
+  h += F("<div class='grid2'><div><label>Bluetooth PIN</label><input type='text' name='bt_pin' maxlength='8' value='");
+  h += htmlEscape(c.btPin) + F("'></div><div><label>CAN Flow Control</label><select name='fc_mode'>");
+  h += "<option value='0'" + optSel(c.fcMode == 0) + ">Auto Fallback</option>";
+  h += "<option value='1'" + optSel(c.fcMode == 1) + ">Manual (ATFCSM1)</option>";
+  h += "<option value='2'" + optSel(c.fcMode == 2) + ">ELM Auto (ATFCSM0)</option></select></div></div></div>";
+
+  // Card 3: Outlander PHEV Calibration
+  h += F("<div class='card'><h3>3. Outlander PHEV Calibration</h3><div class='grid2'>");
+  h += "<div><label>Nominal Battery (Ah)</label><input type='number' step='0.5' min='20' max='80' name='nom_ah' value='"
+     + String(c.nominalAh, 1) + "'></div>";
+  h += "<div><label>EV SOC Floor (%)</label><input type='number' step='0.5' min='10' max='45' name='soc_flr' value='"
+     + String(c.socFloor, 1) + "'></div>";
+  h += "<div><label>EV Efficiency (km/kWh)</label><input type='number' step='0.1' min='2' max='10' name='km_kwh' value='"
+     + String(c.kmPerKwh, 1) + "'></div>";
+  h += "<div><label>Fuel Tank (Liters)</label><input type='number' step='1' min='20' max='80' name='tank_l' value='"
+     + String(c.fuelTankL, 1) + "'></div>";
+  h += "<div><label>Fuel Econ (km/L)</label><input type='number' step='0.1' min='5' max='25' name='km_ltr' value='"
+     + String(c.kmPerLiter, 1) + "'></div></div>"
+     + "<div class='hint'>TH GG3W defaults: 46.0 Ah (13.8kWh), 26%, 5.2 km/kWh, 45L, 13.5 km/L</div></div>";
+
+  // Card 4: Alerts & LED
+  h += F("<div class='card'><h3>4. Warnings &amp; Alert LED</h3><div class='grid2'>");
+  h += "<div><label>HV Temp Warn (&deg;C)</label><input type='number' min='30' max='60' name='w_hvt' value='"
+     + String(c.warnHvTempC) + "'></div>";
+  h += "<div><label>Motor Temp Warn (&deg;C)</label><input type='number' min='50' max='120' name='w_mott' value='"
+     + String(c.warnMotTempC) + "'></div>";
+  h += "<div><label>High RPM Warn</label><input type='number' step='100' min='2500' max='6500' name='w_rpm' value='"
+     + String(c.warnRpm) + "'></div>";
+  h += "<div><label>Speed Warn (km/h, 0=Off)</label><input type='number' step='5' min='0' max='200' name='w_spd' value='"
+     + String(c.warnSpeedKmh) + "'></div></div>";
+  h += "<label class='chk'><input type='checkbox' name='led_en' value='1'" + chkSel(c.ledAlertEnable)
+     + "> Flash Rear Red LED on Warning</label></div>";
+
+  // Save buttons
+  h += F("<div class='card'><div class='rowbtn'>"
+         "<button class='b2' type='submit' name='reboot' value='0'>Save (Live Preview)</button>"
+         "<button class='b1' type='submit' name='reboot' value='1'>Save &amp; Reboot OBD2</button>"
+         "</div></form>");
+  h += F("<div class='rowbtn'>"
+         "<form method='POST' action='/clear_bt' style='flex:1'><button class='b5' type='submit'>Clear Saved ELM MAC</button></form>"
+         "<form method='POST' action='/reset_cfg' style='flex:1' onsubmit=\"return confirm('Reset car & display settings to defaults?')\">"
+         "<button class='b3' type='submit'>Reset Defaults</button></form></div></div>");
+  h += F("</div>"); // end p_cfg
+
+  // ============================
+  // TAB 2: WI-FI OTA
+  // ============================
+  h += String("<div id='p_ota' class='pane") + (isOtaTab ? " act" : "") + "'>";
+  h += F("<div class='card'><h3>1. Wi-Fi &amp; GitHub Auto-Update</h3>"
+         "<form method='POST' action='/save'>"
+         "<label>Wi-Fi Name (2.4 GHz / Hotspot)</label><input type='text' name='ssid' value='");
+  h += htmlEscape(gWifiSsid);
+  h += F("' placeholder='Wi-Fi SSID'>"
+         "<label>Wi-Fi Password</label><input type='password' name='pass' value='");
+  h += htmlEscape(gWifiPass);
+  h += F("' placeholder='Wi-Fi Password'>"
+         "<label>GitHub Read-Only Token (only needed if repo is Private)</label>"
+         "<input type='password' name='token' value='");
+  h += htmlEscape(gGhToken);
+  h += F("' placeholder='github_pat_... (leave blank if Public)'>"
+         "<button class='b1' type='submit'>Save &amp; Check GitHub Update</button></form>"
+         "<form method='POST' action='/check'><button class='b2' type='submit'>Check GitHub Update Now</button></form></div>");
+
+  h += F("<div class='card'><h3>2. Manual Wi-Fi Upload (.bin)</h3>"
+         "<div class='meta'>Select <b>" OTA_BIN_NAME "</b> (do NOT upload *_merged.bin)</div>"
+         "<form method='POST' action='/upload' enctype='multipart/form-data'>"
+         "<input type='file' name='firmware' accept='.bin' required>"
+         "<button class='b3' type='submit'>Upload Firmware via Wi-Fi</button></form></div>");
+  h += F("</div>"); // end p_ota
+
+  // Global Exit button
+  h += F("<div class='card'><form method='POST' action='/reboot'>"
+         "<button class='b4' type='submit'>Exit Setup &amp; Reboot to OBD2</button></form></div>");
+
+  h += F("</div><script>"
+         "function sw(t){"
+         "document.getElementById('p_cfg').className='pane'+(t=='cfg'?' act':'');"
+         "document.getElementById('p_ota').className='pane'+(t=='ota'?' act':'');"
+         "document.getElementById('tb_cfg').className='tab'+(t=='cfg'?' act':'');"
+         "document.getElementById('tb_ota').className='tab'+(t=='ota'?' act':'');"
+         "}"
+         "</script></body></html>");
+  return h;
+}
+
+static void runOtaBootMode(TFT_eSPI& tft, XPT2046_Touchscreen& ts, Preferences& mainPrefs, AppConfig& cfg, uint8_t bootBtnPin) {
+  gTft       = &tft;
+  gTs        = &ts;
+  gMainPrefs = &mainPrefs;
+  gCfg       = &cfg;
+
+  // Clear one-shot OTA request flag so next reboot returns to normal OBD2 mode
   mainPrefs.putBool("ota_req", false);
 
-  // If user held BOOT on power-on to enter OTA, wait until released before monitoring exit
+  // Wait until BOOT button is released if user held BOOT on power-on
   uint32_t releaseWaitStart = millis();
   while (digitalRead(bootBtnPin) == LOW && millis() - releaseWaitStart < 3000) {
     delay(20);
@@ -405,19 +568,92 @@ static void runOtaBootMode(TFT_eSPI& tft, XPT2046_Touchscreen& ts, Preferences& 
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP("OUTLANDER-OTA", "12345678");
 
-  // Phase A: If Wi-Fi is already saved, immediately auto-check GitHub!
+  // Start non-blocking background STA connection if saved, so AP 192.168.4.1 responds instantly!
+  bool pendingAutoCheck = false;
   if (gWifiSsid.length() > 0) {
-    performGithubAutoUpdate(false);
+    WiFi.begin(gWifiSsid.c_str(), gWifiPass.c_str());
+    pendingAutoCheck = true;
+    gLastMsg = "Portal Ready (Joining Wi-Fi...)";
   } else {
-    gLastMsg = "AP Ready: Setup Wi-Fi or Upload .bin";
-    drawOtaPortalScreen(gLastMsg, C_CYAN);
+    gLastMsg = "Portal Ready: Open 192.168.4.1";
   }
+  drawOtaPortalScreen(gLastMsg, C_CYAN);
 
-  // Phase B: Mobile Web Setup & Manual Upload Portal
+  // --- Web Routes ---
   gServer.on("/", HTTP_GET, []() {
     gServer.send(200, "text/html", buildPortalHtml());
   });
 
+  // Save Gauge & Car Settings
+  gServer.on("/save_cfg", HTTP_POST, []() {
+    if (gCfg && gMainPrefs) {
+      if (gServer.hasArg("bright"))  gCfg->brightness    = (uint8_t)gServer.arg("bright").toInt();
+      if (gServer.hasArg("rot"))     gCfg->rotation      = (uint8_t)gServer.arg("rot").toInt();
+      if (gServer.hasArg("demo"))    gCfg->demoMode      = (gServer.arg("demo").toInt() != 0);
+      if (gServer.hasArg("page"))    gCfg->startPage     = (uint8_t)gServer.arg("page").toInt();
+      gCfg->invertColor    = gServer.hasArg("inv");
+      gCfg->ledAlertEnable = gServer.hasArg("led_en");
+
+      if (gServer.hasArg("bt_tgt"))  gCfg->btTarget      = gServer.arg("bt_tgt");
+      if (gServer.hasArg("bt_pin"))  gCfg->btPin         = gServer.arg("bt_pin");
+      if (gServer.hasArg("fc_mode")) gCfg->fcMode        = (uint8_t)gServer.arg("fc_mode").toInt();
+
+      if (gServer.hasArg("nom_ah"))  gCfg->nominalAh     = gServer.arg("nom_ah").toFloat();
+      if (gServer.hasArg("soc_flr")) gCfg->socFloor      = gServer.arg("soc_flr").toFloat();
+      if (gServer.hasArg("km_kwh"))  gCfg->kmPerKwh      = gServer.arg("km_kwh").toFloat();
+      if (gServer.hasArg("tank_l"))  gCfg->fuelTankL     = gServer.arg("tank_l").toFloat();
+      if (gServer.hasArg("km_ltr"))  gCfg->kmPerLiter    = gServer.arg("km_ltr").toFloat();
+
+      if (gServer.hasArg("w_hvt"))   gCfg->warnHvTempC   = (int16_t)gServer.arg("w_hvt").toInt();
+      if (gServer.hasArg("w_mott"))  gCfg->warnMotTempC  = (int16_t)gServer.arg("w_mott").toInt();
+      if (gServer.hasArg("w_rpm"))   gCfg->warnRpm       = (int16_t)gServer.arg("w_rpm").toInt();
+      if (gServer.hasArg("w_spd"))   gCfg->warnSpeedKmh  = (int16_t)gServer.arg("w_spd").toInt();
+
+      clampAppConfig(*gCfg);
+      saveAppConfig(*gMainPrefs, *gCfg);
+      applyDisplayLive();
+      gActiveTab = "cfg";
+      gLastMsg = "Settings Saved!";
+      drawOtaPortalScreen(gLastMsg, C_GREEN);
+
+      if (gServer.hasArg("reboot") && gServer.arg("reboot") == "1") {
+        gServer.send(200, "text/html",
+          "<html><body style='background:#0b111a;color:#00fc42;font-family:sans-serif;text-align:center;padding:40px'>"
+          "<h2>Settings Saved!</h2><p>Rebooting to Outlander PHEV Dashboard...</p></body></html>");
+        delay(700);
+        ESP.restart();
+        return;
+      }
+    }
+    gServer.sendHeader("Location", "/");
+    gServer.send(303);
+  });
+
+  // Clear saved ELM327 MAC
+  gServer.on("/clear_bt", HTTP_POST, []() {
+    if (gMainPrefs) gMainPrefs->remove("bt_mac");
+    gActiveTab = "cfg";
+    gLastMsg = "Saved ELM327 MAC cleared";
+    drawOtaPortalScreen(gLastMsg, C_AMBER);
+    gServer.sendHeader("Location", "/");
+    gServer.send(303);
+  });
+
+  // Reset car & display defaults (keeps Wi-Fi credentials)
+  gServer.on("/reset_cfg", HTTP_POST, []() {
+    if (gCfg && gMainPrefs) {
+      resetAppConfigDefaults(*gCfg);
+      saveAppConfig(*gMainPrefs, *gCfg);
+      applyDisplayLive();
+      gActiveTab = "cfg";
+      gLastMsg = "Reset to TH GG3W Defaults";
+      drawOtaPortalScreen(gLastMsg, C_AMBER);
+    }
+    gServer.sendHeader("Location", "/");
+    gServer.send(303);
+  });
+
+  // Save Wi-Fi & Token + Check GitHub OTA
   gServer.on("/save", HTTP_POST, [&otaPrefs]() {
     gWifiSsid = gServer.arg("ssid"); gWifiSsid.trim();
     gWifiPass = gServer.arg("pass");
@@ -425,20 +661,24 @@ static void runOtaBootMode(TFT_eSPI& tft, XPT2046_Touchscreen& ts, Preferences& 
     otaPrefs.putString("ssid", gWifiSsid);
     otaPrefs.putString("pass", gWifiPass);
     otaPrefs.putString("token", gGhToken);
-    gLastMsg = "Saved! Checking GitHub...";
+    gActiveTab = "ota";
+    gLastMsg = "Wi-Fi Saved! Checking GitHub...";
     gTriggerGithubCheck = true;
     gServer.sendHeader("Location", "/");
     gServer.send(303);
   });
 
   gServer.on("/check", HTTP_POST, []() {
+    gActiveTab = "ota";
     gTriggerGithubCheck = true;
     gServer.sendHeader("Location", "/");
     gServer.send(303);
   });
 
   gServer.on("/reboot", HTTP_POST, []() {
-    gServer.send(200, "text/html", "<html><body style='background:#0b111a;color:#0f0;font-family:sans-serif;text-align:center;padding:40px'><h2>Rebooting to OBD2 Dashboard...</h2></body></html>");
+    gServer.send(200, "text/html",
+      "<html><body style='background:#0b111a;color:#00fc42;font-family:sans-serif;text-align:center;padding:40px'>"
+      "<h2>Rebooting to OBD2 Dashboard...</h2></body></html>");
     delay(600);
     ESP.restart();
   });
@@ -448,6 +688,7 @@ static void runOtaBootMode(TFT_eSPI& tft, XPT2046_Touchscreen& ts, Preferences& 
   gServer.on(
     "/upload", HTTP_POST,
     []() {
+      gActiveTab = "ota";
       if (gUploadOk) {
         gServer.send(200, "text/html",
           "<html><body style='background:#0b111a;color:#00fc42;font-family:sans-serif;text-align:center;padding:40px'>"
@@ -512,17 +753,24 @@ static void runOtaBootMode(TFT_eSPI& tft, XPT2046_Touchscreen& ts, Preferences& 
 
   gServer.begin();
 
-  // Event loop inside OTA mode
+  // Event loop inside Web Config & OTA mode
   uint32_t lastTouchMs = 0;
   for (;;) {
     gServer.handleClient();
 
-    if (gTriggerGithubCheck) {
-      gTriggerGithubCheck = false;
+    // Auto-check GitHub once background STA connects (non-blocking for AP users!)
+    if (pendingAutoCheck && WiFi.status() == WL_CONNECTED) {
+      pendingAutoCheck = false;
       performGithubAutoUpdate(false);
     }
 
-    // Physical BOOT button exits OTA back to OBD2
+    if (gTriggerGithubCheck) {
+      gTriggerGithubCheck = false;
+      pendingAutoCheck = false;
+      performGithubAutoUpdate(false);
+    }
+
+    // Physical BOOT button exits back to OBD2
     if (digitalRead(bootBtnPin) == LOW) {
       delay(80);
       if (digitalRead(bootBtnPin) == LOW) {

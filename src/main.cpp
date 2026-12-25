@@ -5,6 +5,7 @@
 #include <BluetoothSerial.h>
 #include <Preferences.h>
 #include <math.h>
+#include "app_config.h"
 #include "ota_manager.h"
 
 // ============================================================================
@@ -183,6 +184,7 @@ XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
 
 BluetoothSerial SerialBT;
 Preferences prefs;
+AppConfig gCfg;
 
 portMUX_TYPE dataMux = portMUX_INITIALIZER_UNLOCKED;
 ObdData gObd;
@@ -254,18 +256,19 @@ ObdData readObdSnapshot() {
 }
 
 void computeRangesLocked() {
-  float capAh = (gObd.hvCapAh > 5.0f && gObd.hvCapAh <= 70.0f) ? gObd.hvCapAh : OUTLANDER_TH_NOMINAL_AH;
+  float capAh = (gObd.hvCapAh > 5.0f && gObd.hvCapAh <= 80.0f) ? gObd.hvCapAh : gCfg.nominalAh;
   float packNominalKwh = (capAh * 300.0f) / 1000.0f;
 
-  float usableFrac = constrain((gObd.hvSocDisp - OUTLANDER_TH_SOC_FLOOR) / (100.0f - OUTLANDER_TH_SOC_FLOOR), 0.0f, 1.0f);
-  float usableMaxKwh = packNominalKwh * ((100.0f - OUTLANDER_TH_SOC_FLOOR) / 100.0f);
+  float floorPct = constrain(gCfg.socFloor, 10.0f, 45.0f);
+  float usableFrac = constrain((gObd.hvSocDisp - floorPct) / (100.0f - floorPct), 0.0f, 1.0f);
+  float usableMaxKwh = packNominalKwh * ((100.0f - floorPct) / 100.0f);
   gObd.hvUsableKwh = usableFrac * usableMaxKwh;
-  gObd.evRangeKm = (int)roundf(gObd.hvUsableKwh * OUTLANDER_TH_KM_PER_KWH);
+  gObd.evRangeKm = (int)roundf(gObd.hvUsableKwh * gCfg.kmPerKwh);
 
   int fuelRangeKm = 0;
   if (gObd.hasFuel) {
-    float liters = (constrain(gObd.fuelPct, 0, 100) / 100.0f) * OUTLANDER_TH_FUEL_TANK_L;
-    fuelRangeKm = (int)roundf(liters * OUTLANDER_TH_KM_PER_LITER);
+    float liters = (constrain(gObd.fuelPct, 0, 100) / 100.0f) * gCfg.fuelTankL;
+    fuelRangeKm = (int)roundf(liters * gCfg.kmPerLiter);
   }
   gObd.totalRangeKm = gObd.evRangeKm + fuelRangeKm;
 }
@@ -455,7 +458,7 @@ bool pollOutlanderBmu2101() {
   String r = sendElmCommand("2101", 1500);
   int n = extractIsoTpPayload(r, "6101", d, sizeof(d));
 
-  if (n < 14 && gUseManualFc) {
+  if (n < 14 && gUseManualFc && gCfg.fcMode == 0) {
     sendElmCommand("ATFCSM0", 220);
     String r2 = sendElmCommand("2101", 1500);
     int n2 = extractIsoTpPayload(r2, "6101", d, sizeof(d));
@@ -508,8 +511,8 @@ bool pollOutlanderBmu2101() {
   float cAvgV = (n >= 50) ? (((uint16_t)d[48] << 8 | d[49]) / 1000.0f) : ((cMaxV + cMinV) * 0.5f);
   if (cAvgV < 2.0f || cAvgV > 4.6f) cAvgV = (cMaxV + cMinV) * 0.5f;
 
-  float sohPct = (capAh > 5.0f && capAh <= 70.0f)
-                   ? constrain((capAh / OUTLANDER_TH_NOMINAL_AH) * 100.0f, 0.0f, 110.0f)
+  float sohPct = (capAh > 5.0f && capAh <= 80.0f)
+                   ? constrain((capAh / gCfg.nominalAh) * 100.0f, 0.0f, 110.0f)
                    : 0.0f;
 
   portENTER_CRITICAL(&dataMux);
@@ -779,7 +782,7 @@ bool pollOutlanderChassis(bool includeSlowCluster) {
 
 bool initElm327Outlander() {
   setBtStatus(BT_INIT_ELM, "INIT ELM327...");
-  gUseManualFc = true;
+  gUseManualFc = (gCfg.fcMode != 2);
 
   String r = sendElmCommand("ATZ", 1800);
   if (r.length() == 0) {
@@ -821,6 +824,16 @@ bool initElm327Outlander() {
   return SerialBT.connected();
 }
 
+bool parseMacString(const String& s, uint8_t out[6]) {
+  unsigned int b[6];
+  if (sscanf(s.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x",
+             &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
+    for (int i = 0; i < 6; i++) out[i] = (uint8_t)b[i];
+    return true;
+  }
+  return false;
+}
+
 bool isLikelyElmName(const String& name) {
   String up = name;
   up.toUpperCase();
@@ -831,13 +844,35 @@ bool isLikelyElmName(const String& name) {
 }
 
 bool connectToElm327() {
+  const char* pin = gCfg.btPin.length() ? gCfg.btPin.c_str() : "1234";
+
+  // 1. If user explicitly set a Bluetooth target Name or MAC in Web Config, try it first!
+  if (gCfg.btTarget.length() > 0) {
+    uint8_t tgtMac[6] = {0};
+    SerialBT.setPin(pin);
+    if (parseMacString(gCfg.btTarget, tgtMac)) {
+      setBtStatus(BT_CONNECTING, "CONNECT TARGET MAC");
+      if (SerialBT.connect(tgtMac)) {
+        prefs.putBytes("bt_mac", tgtMac, 6);
+        return true;
+      }
+    } else {
+      char msg[28];
+      snprintf(msg, sizeof(msg), "CONN %.18s", gCfg.btTarget.c_str());
+      setBtStatus(BT_CONNECTING, msg);
+      if (SerialBT.connect(gCfg.btTarget)) return true;
+    }
+  }
+
+  // 2. Try previously paired MAC
   uint8_t savedMac[6] = {0};
   if (prefs.getBytes("bt_mac", savedMac, 6) == 6) {
     setBtStatus(BT_CONNECTING, "CONNECT SAVED...");
-    SerialBT.setPin("1234");
+    SerialBT.setPin(pin);
     if (SerialBT.connect(savedMac)) return true;
   }
 
+  // 3. Auto-discover nearby Bluetooth Classic ELM327 adapters
   setBtStatus(BT_SCANNING, "SCAN ELM327...");
   BTScanResults* results = SerialBT.discover(4500);
   if (results && results->getCount() > 0) {
@@ -853,7 +888,7 @@ bool connectToElm327() {
 
         uint8_t addr[6];
         memcpy(addr, dev->getAddress().getNative(), 6);
-        SerialBT.setPin("1234");
+        SerialBT.setPin(pin);
         if (SerialBT.connect(addr)) { prefs.putBytes("bt_mac", addr, 6); return true; }
         SerialBT.setPin("0000");
         if (SerialBT.connect(addr)) { prefs.putBytes("bt_mac", addr, 6); return true; }
@@ -867,7 +902,7 @@ bool connectToElm327() {
     char msg[28];
     snprintf(msg, sizeof(msg), "TRY %s...", target);
     setBtStatus(BT_CONNECTING, msg);
-    SerialBT.setPin("1234");
+    SerialBT.setPin(pin);
     if (SerialBT.connect(target)) return true;
   }
   return false;
@@ -1073,15 +1108,16 @@ ObdData generateDemoData() {
   d.hvSocDisp  = constrain(76.0f - 22.0f * (0.5f + 0.5f * sinf(t * 0.12f)), 26.0f, 94.0f);
   d.hvSocReal  = constrain(d.hvSocDisp - 1.5f, 24.0f, 94.0f);
   d.hvPackV    = 296.0f + (d.hvSocDisp * 0.34f);
-  d.hvCapAh    = 41.4f;
+  d.hvCapAh    = gCfg.nominalAh * 0.90f;
   d.hvRemAh    = d.hvCapAh * (d.hvSocDisp / 100.0f);
-  d.hvSohPct   = (d.hvCapAh / OUTLANDER_TH_NOMINAL_AH) * 100.0f;
+  d.hvSohPct   = (d.hvCapAh / gCfg.nominalAh) * 100.0f;
 
-  float usableFrac = constrain((d.hvSocDisp - OUTLANDER_TH_SOC_FLOOR) / (100.0f - OUTLANDER_TH_SOC_FLOOR), 0.0f, 1.0f);
+  float floorPct = constrain(gCfg.socFloor, 10.0f, 45.0f);
+  float usableFrac = constrain((d.hvSocDisp - floorPct) / (100.0f - floorPct), 0.0f, 1.0f);
   float packKwh = (d.hvCapAh * 300.0f) / 1000.0f;
-  d.hvUsableKwh  = usableFrac * packKwh * ((100.0f - OUTLANDER_TH_SOC_FLOOR) / 100.0f);
-  d.evRangeKm    = (int)roundf(d.hvUsableKwh * OUTLANDER_TH_KM_PER_KWH);
-  d.totalRangeKm = d.evRangeKm + (int)roundf((d.fuelPct / 100.0f) * OUTLANDER_TH_FUEL_TANK_L * OUTLANDER_TH_KM_PER_LITER);
+  d.hvUsableKwh  = usableFrac * packKwh * ((100.0f - floorPct) / 100.0f);
+  d.evRangeKm    = (int)roundf(d.hvUsableKwh * gCfg.kmPerKwh);
+  d.totalRangeKm = d.evRangeKm + (int)roundf((d.fuelPct / 100.0f) * gCfg.fuelTankL * gCfg.kmPerLiter);
 
   d.hvTempMaxC = constrain((int)(35 + 3 * sinf(t * 0.2f)), 30, 41);
   d.hvTempMinC = d.hvTempMaxC - 2;
@@ -1292,7 +1328,8 @@ void updateCircularSpeedGauge(int speedKmh, bool valid) {
 
   int sp = valid ? constrain(speedKmh, 0, 180) : 0;
   int endDeg = SPD_START_DEG + (SPD_SWEEP_DEG * sp) / 180;
-  uint16_t arcCol = (sp >= 135) ? COL_RED : (sp >= 115) ? COL_AMBER : COL_CYAN;
+  int wSpd = (gCfg.warnSpeedKmh > 0) ? gCfg.warnSpeedKmh : 999;
+  uint16_t arcCol = (sp >= wSpd) ? COL_RED : (sp >= wSpd - 20) ? COL_AMBER : COL_CYAN;
 
   // Redraw inactive remainder then active arc cleanly
   if (endDeg < SPD_START_DEG + SPD_SWEEP_DEG) {
@@ -1313,8 +1350,8 @@ void updateCircularSpeedGauge(int speedKmh, bool valid) {
   if (!valid) { strcpy(buf, "---"); txtCol = COL_TEXT_DIM; }
   else {
     snprintf(buf, sizeof(buf), "%d", sp);
-    if (sp >= 135) txtCol = COL_RED;
-    else if (sp >= 115) txtCol = COL_AMBER;
+    if (sp >= wSpd) txtCol = COL_RED;
+    else if (sp >= wSpd - 20) txtCol = COL_AMBER;
   }
   tft.fillRect(SPD_CX - 33, SPD_CY - 20, 66, 36, COL_CARD);
   tft.setTextDatum(MC_DATUM);
@@ -1482,8 +1519,8 @@ void updateDrivePage(const ObdData& d) {
     else if (rpmKey == 0) { strcpy(buf, "EV"); col = COL_GREEN; pct = 100; }
     else {
       snprintf(buf, sizeof(buf), "%d", rpmKey);
-      if (rpmKey >= 4800) col = COL_RED;
-      else if (rpmKey >= 3600) col = COL_AMBER;
+      if (rpmKey >= gCfg.warnRpm) col = COL_RED;
+      else if (rpmKey >= gCfg.warnRpm - 1000) col = COL_AMBER;
       pct = map(constrain(rpmKey, 0, OUTLANDER_TH_MAX_RPM), 0, OUTLANDER_TH_MAX_RPM, 0, 100);
     }
     drawSmallValue(171, 135, 135, buf, col, 4);
@@ -1504,8 +1541,8 @@ void updateDrivePage(const ObdData& d) {
     if (hvT == -999) { strcpy(buf, "--"); col = COL_TEXT_DIM; }
     else {
       snprintf(buf, sizeof(buf), "%d", hvT);
-      if (hvT >= 43) col = COL_RED;
-      else if (hvT >= 38) col = COL_AMBER;
+      if (hvT >= gCfg.warnHvTempC) col = COL_RED;
+      else if (hvT >= gCfg.warnHvTempC - 5) col = COL_AMBER;
       pct = map(constrain(hvT, 15, 55), 15, 55, 0, 100);
     }
     drawSmallValue(12, 205, 88, buf, col, 4);
@@ -1521,8 +1558,8 @@ void updateDrivePage(const ObdData& d) {
     if (motT == -999) { strcpy(buf, "--"); col = COL_TEXT_DIM; }
     else {
       snprintf(buf, sizeof(buf), "%d", motT);
-      if (motT >= 80) col = COL_RED;
-      else if (motT >= 65) col = COL_AMBER;
+      if (motT >= gCfg.warnMotTempC) col = COL_RED;
+      else if (motT >= gCfg.warnMotTempC - 15) col = COL_AMBER;
       pct = map(constrain(motT, 20, 100), 20, 100, 0, 100);
     }
     drawSmallValue(116, 205, 88, buf, col, 4);
@@ -1656,8 +1693,8 @@ void updateBattPage(const ObdData& d) {
     else {
       snprintf(buf, sizeof(buf), "%d / %d", d.hvTempMaxC, d.hvTempMinC);
       pct = map(constrain(d.hvTempMaxC, 15, 55), 15, 55, 0, 100);
-      if (d.hvTempMaxC >= 43) col = COL_RED;
-      else if (d.hvTempMaxC >= 38) col = COL_AMBER;
+      if (d.hvTempMaxC >= gCfg.warnHvTempC) col = COL_RED;
+      else if (d.hvTempMaxC >= gCfg.warnHvTempC - 5) col = COL_AMBER;
     }
     drawSmallValue(14, 204, 135, buf, col, 4);
     drawProgressBar(14, 230, 135, 3, pct, col);
@@ -2039,9 +2076,11 @@ void updateDashboard(const ObdData& d) {
   else if (gView == VIEW_CELLS)   updateCellsPage(d);
   else if (gView == VIEW_CHASSIS) updateChassisPage(d);
 
-  bool overheat = (d.hasBmu && d.hvTempMaxC >= 43) || (d.hasMotorTemp && max(d.fMotTempC, d.rMotTempC) >= 82);
-  bool highRpm  = d.hasRpm && d.rpm >= 5000;
-  if (overheat || highRpm) {
+  bool overheat = (d.hasBmu && d.hvTempMaxC >= gCfg.warnHvTempC) ||
+                  (d.hasMotorTemp && max(d.fMotTempC, d.rMotTempC) >= gCfg.warnMotTempC);
+  bool highRpm  = d.hasRpm && d.rpm >= gCfg.warnRpm;
+  bool overSpd  = (gCfg.warnSpeedKmh > 0) && d.hasSpeed && d.speedKmh >= gCfg.warnSpeedKmh;
+  if (gCfg.ledAlertEnable && (overheat || highRpm || overSpd)) {
     setRgbLed(((millis() / 150) % 2) == 0, false, false);
   } else if (!gDemoMode && (d.btState == BT_SCANNING || d.btState == BT_CONNECTING)) {
     setRgbLed(false, false, ((millis() / 500) % 2) == 0);
@@ -2072,8 +2111,8 @@ void drawSettingsScreen() {
   drawBtn(12,  32, 144, 34, gRotation == 1 ? "ROT: NORMAL" : "ROT: FLIP180", COL_CARD);
   drawBtn(164, 32, 144, 34, gInvertColor   ? "INVERT: ON"  : "INVERT: OFF",  COL_CARD);
 
-  // Row 2: Wi-Fi Auto-Update & Web OTA Portal
-  drawBtn(12,  72, 296, 34, "WIFI UPDATE / OTA (v" FW_VERSION ")", 0x0326, COL_CYAN);
+  // Row 2: Web Browser Config & Wi-Fi OTA Portal
+  drawBtn(12,  72, 296, 34, "WEB CONFIG / WIFI OTA", 0x0326, COL_CYAN);
 
   // Row 3: Rescan ELM327
   drawBtn(12, 112, 296, 34, "RESCAN / RECONNECT ELM327", 0x1A68);
@@ -2128,11 +2167,13 @@ void applyDisplayConfig() {
   tft.setRotation(gRotation);
   tft.invertDisplay(gInvertColor);
   ts.setRotation(gRotation);
+  applyBacklightPct(gCfg.brightness);
 }
 
 void nextMainPage() {
   gLastMainPage = (gLastMainPage + 1) % 5; // Cycles P1 -> P2 -> P3 -> P4 -> P5 -> P1
   gView = gLastMainPage;
+  gCfg.startPage = gLastMainPage;
   prefs.putUChar("page", gLastMainPage);
   drawStaticDashboard();
 }
@@ -2159,24 +2200,27 @@ void handleTouch() {
     if (ty >= 30 && ty <= 68) {
       if (tx < 160) {
         gRotation = (gRotation == 1) ? 3 : 1;
+        gCfg.rotation = gRotation;
         prefs.putUChar("rot", gRotation);
       } else {
         gInvertColor = !gInvertColor;
+        gCfg.invertColor = gInvertColor;
         prefs.putBool("inv", gInvertColor);
       }
       applyDisplayConfig();
       drawSettingsScreen();
     } else if (ty >= 70 && ty <= 108) {
-      // Reboot into isolated Wi-Fi OTA mode (frees 100% RAM from Bluetooth stack)
+      // Reboot into isolated Web Config & Wi-Fi OTA mode (frees 100% RAM from Bluetooth stack)
       tft.fillScreen(COL_BG);
       tft.setTextDatum(MC_DATUM);
       tft.setTextColor(COL_CYAN, COL_BG);
-      tft.drawString("Entering Wi-Fi OTA Mode...", 160, 120, 2);
+      tft.drawString("Entering Web Config & OTA...", 160, 120, 2);
       prefs.putBool("ota_req", true);
       delay(200);
       ESP.restart();
     } else if (ty >= 110 && ty <= 148) {
       gDemoMode = false;
+      gCfg.demoMode = false;
       prefs.putBool("demo", false);
       gForceReconnect = true;
       gView = gLastMainPage;
@@ -2195,6 +2239,7 @@ void handleTouch() {
     nextMainPage();
   } else if (ty <= 40 && tx >= 228 && tx < 276) {
     gDemoMode = !gDemoMode;
+    gCfg.demoMode = gDemoMode;
     prefs.putBool("demo", gDemoMode);
     invalidateCache();
   } else if (ty <= 40 && tx >= 276) {
@@ -2218,6 +2263,7 @@ void handleBootButton() {
   } else if (pressed && wasPressed && !longHandled && (millis() - pressStartMs > 1500)) {
     longHandled = true;
     gInvertColor = !gInvertColor;
+    gCfg.invertColor = gInvertColor;
     prefs.putBool("inv", gInvertColor);
     applyDisplayConfig();
     if (gView == VIEW_SETTINGS) drawSettingsScreen();
@@ -2227,6 +2273,7 @@ void handleBootButton() {
     wasPressed = false;
     if (!longHandled && (millis() - pressStartMs > 50)) {
       gDemoMode = !gDemoMode;
+      gCfg.demoMode = gDemoMode;
       prefs.putBool("demo", gDemoMode);
       if (gView == VIEW_SETTINGS || gView == VIEW_DIAG) {
         gView = gLastMainPage;
@@ -2246,9 +2293,6 @@ void setup() {
   delay(200);
   Serial.println("\n=== Mitsubishi Outlander PHEV (TH GG3W) CYD Gauge v" FW_VERSION " ===");
 
-  pinMode(TFT_BL_PIN, OUTPUT);
-  digitalWrite(TFT_BL_PIN, HIGH);
-
   pinMode(BOOT_BTN_PIN, INPUT_PULLUP);
   pinMode(RGB_R_PIN, OUTPUT);
   pinMode(RGB_G_PIN, OUTPUT);
@@ -2256,13 +2300,15 @@ void setup() {
   setRgbLed(false, false, false);
 
   prefs.begin("cyd_ophev", false);
-  gRotation     = prefs.getUChar("rot", 1);
-  gInvertColor  = prefs.getBool("inv", false);
-  gDemoMode     = prefs.getBool("demo", true);
-  gLastMainPage = prefs.getUChar("page", VIEW_DRIVE);
+  loadAppConfig(prefs, gCfg);
+  gRotation     = gCfg.rotation;
+  gInvertColor  = gCfg.invertColor;
+  gDemoMode     = gCfg.demoMode;
+  gLastMainPage = gCfg.startPage;
   if (gLastMainPage > VIEW_CHASSIS) gLastMainPage = VIEW_DRIVE;
   gView = gLastMainPage;
 
+  initBacklightPwm(gCfg.brightness);
   tft.init();
   applyDisplayConfig();
 
@@ -2270,9 +2316,9 @@ void setup() {
   ts.begin(touchSPI);
   ts.setRotation(gRotation);
 
-  // Reboot-isolated Wi-Fi OTA mode (runs BEFORE Bluetooth/sprites to guarantee full TLS RAM)
+  // Reboot-isolated Web Config & Wi-Fi OTA mode (runs BEFORE Bluetooth/sprites to guarantee full TLS RAM)
   if (prefs.getBool("ota_req", false) || digitalRead(BOOT_BTN_PIN) == LOW) {
-    OtaManager::runOtaBootMode(tft, ts, prefs, BOOT_BTN_PIN);
+    OtaManager::runOtaBootMode(tft, ts, prefs, gCfg, BOOT_BTN_PIN);
   }
 
   bigSprite.setColorDepth(16);
@@ -2289,7 +2335,7 @@ void setup() {
   tft.setTextColor(COL_CYAN, COL_BG);
   tft.drawString("OUTLANDER PHEV", 160, 106, 4);
   tft.setTextColor(COL_TEXT_DIM, COL_BG);
-  tft.drawString("Thailand GG3W 2.4L (v" FW_VERSION " OTA)", 160, 138, 2);
+  tft.drawString("Thailand GG3W 2.4L (v" FW_VERSION " WEB)", 160, 138, 2);
   tft.setTextColor(COL_GREEN, COL_BG);
   tft.drawString("DRIVE | BATT | DETAIL | 80C | S-AWC", 160, 168, 1);
   delay(1500);
