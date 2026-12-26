@@ -157,6 +157,7 @@ struct ObdData {
   bool  hasOdo        = false;
 
   // --- Diagnostics ---
+  char  diagBtName[24]  = "-";
   char  diagElmVer[32]  = "-";
   char  diagProto[32]   = "-";
   char  diagAtrv[20]    = "-";
@@ -196,6 +197,10 @@ uint8_t          gLastMainPage   = VIEW_DRIVE;
 uint8_t          gRotation       = 1;
 bool             gInvertColor    = false;
 bool             gUseManualFc    = true;
+const char*      gElmEol         = "\r";
+bool             gElmSawPrompt   = false;
+bool             gConnectedSaved = false;
+uint8_t          gBadInitCount   = 0;
 
 // Cached UI redraw signatures
 int     prevTopBarVal = -99999;
@@ -228,11 +233,39 @@ void setBtStatus(BtState st, const char* msg) {
   portEXIT_CRITICAL(&dataMux);
 }
 
-void saveDiagField(char* dst, size_t dstSize, const String& raw) {
+void setDiagBtName(const char* name) {
+  portENTER_CRITICAL(&dataMux);
+  strncpy(gObd.diagBtName, name, sizeof(gObd.diagBtName) - 1);
+  gObd.diagBtName[sizeof(gObd.diagBtName) - 1] = '\0';
+  portEXIT_CRITICAL(&dataMux);
+}
+
+String stripEchoPrefix(const String& raw, const char* sentCmd) {
+  String s = raw;
+  s.trim();
+  if (sentCmd && sentCmd[0] != '\0') {
+    String cmdUp = String(sentCmd);
+    cmdUp.trim();
+    cmdUp.toUpperCase();
+    String sUp = s;
+    sUp.toUpperCase();
+    if (sUp.startsWith(cmdUp)) {
+      int cut = cmdUp.length();
+      if (cut == (int)s.length() || s[cut] == '\r' || s[cut] == '\n' || s[cut] == ' ') {
+        s = s.substring(cut);
+        s.trim();
+      }
+    }
+  }
+  return s;
+}
+
+void saveDiagField(char* dst, size_t dstSize, const String& raw, const char* sentCmd = nullptr) {
+  String src = sentCmd ? stripEchoPrefix(raw, sentCmd) : raw;
   String clean;
   clean.reserve(dstSize);
-  for (size_t i = 0; i < raw.length() && clean.length() < dstSize - 1; i++) {
-    char c = raw[i];
+  for (size_t i = 0; i < src.length() && clean.length() < dstSize - 1; i++) {
+    char c = src[i];
     if (c == '\r' || c == '\n') {
       if (clean.length() > 0 && clean[clean.length() - 1] != ' ') clean += ' ';
     } else if (c >= 32 && c <= 126) {
@@ -240,7 +273,15 @@ void saveDiagField(char* dst, size_t dstSize, const String& raw) {
     }
   }
   clean.trim();
-  if (clean.length() == 0) clean = "(empty)";
+  if (clean.length() == 0) {
+    String rawTrim = raw;
+    rawTrim.trim();
+    if (sentCmd && rawTrim.length() > 0) {
+      clean = String(sentCmd) + " (echo)";
+    } else {
+      clean = "(empty)";
+    }
+  }
   portENTER_CRITICAL(&dataMux);
   strncpy(dst, clean.c_str(), dstSize - 1);
   dst[dstSize - 1] = '\0';
@@ -295,12 +336,17 @@ uint16_t awcModeColor(uint8_t mode) {
 // ============================================================================
 // ELM327 Low-Level Command & Multi-Format ISO-TP Parser
 // ============================================================================
-String sendElmCommand(const char* cmd, uint32_t timeoutMs = 1000) {
+String sendElmCommand(const char* cmd, uint32_t timeoutMs = 1000, bool* outGotPrompt = nullptr) {
+  if (outGotPrompt) *outGotPrompt = false;
   while (SerialBT.available()) {
     SerialBT.read();
   }
-  SerialBT.print(cmd);
-  SerialBT.print('\r');
+  char txBuf[48];
+  int txLen = snprintf(txBuf, sizeof(txBuf), "%s%s", cmd, gElmEol);
+  if (txLen > 0) {
+    if (txLen >= (int)sizeof(txBuf)) txLen = (int)sizeof(txBuf) - 1;
+    SerialBT.write((const uint8_t*)txBuf, (size_t)txLen);
+  }
 
   String resp;
   resp.reserve(timeoutMs > 1600 ? 640 : 280);
@@ -310,7 +356,11 @@ String sendElmCommand(const char* cmd, uint32_t timeoutMs = 1000) {
     if (!SerialBT.connected()) return "";
     while (SerialBT.available()) {
       char c = (char)SerialBT.read();
-      if (c == '>') return resp;
+      if (c == '>') {
+        gElmSawPrompt = true;
+        if (outGotPrompt) *outGotPrompt = true;
+        return resp;
+      }
       if (c != '\0') resp += c;
     }
     vTaskDelay(pdMS_TO_TICKS(5));
@@ -469,7 +519,7 @@ bool pollOutlanderBmu2101() {
     }
   }
 
-  saveDiagField(gObd.diagBmu, sizeof(gObd.diagBmu), r);
+  saveDiagField(gObd.diagBmu, sizeof(gObd.diagBmu), r, "2101");
   portENTER_CRITICAL(&dataMux);
   gObd.diagBmuBytes = n;
   portEXIT_CRITICAL(&dataMux);
@@ -780,19 +830,61 @@ bool pollOutlanderChassis(bool includeSlowCluster) {
   return anyOk;
 }
 
+bool hasRealElmReply(const String& raw, const char* sentCmd) {
+  String s = stripEchoPrefix(raw, sentCmd);
+  s.toUpperCase();
+  return s.indexOf("ELM") >= 0 || s.indexOf("OBD") >= 0 ||
+         s.indexOf("STN") >= 0 || s.indexOf("VGATE") >= 0 ||
+         s.indexOf("VLINK") >= 0 || s.indexOf("OK") >= 0 ||
+         s.indexOf("?") >= 0 || s.length() >= 3;
+}
+
 bool initElm327Outlander() {
   setBtStatus(BT_INIT_ELM, "INIT ELM327...");
   gUseManualFc = (gCfg.fcMode != 2);
+  gElmEol = "\r";
+  gElmSawPrompt = false;
 
-  String r = sendElmCommand("ATZ", 1800);
-  if (r.length() == 0) {
-    vTaskDelay(pdMS_TO_TICKS(300));
-    r = sendElmCommand("ATZ", 1800);
+  // Give SPP link time to settle and wake up ELM327
+  vTaskDelay(pdMS_TO_TICKS(250));
+  while (SerialBT.available()) SerialBT.read();
+  SerialBT.write((const uint8_t*)"\r\n", 2);
+  vTaskDelay(pdMS_TO_TICKS(150));
+  while (SerialBT.available()) SerialBT.read();
+
+  // Auto-detect EOL: standard ELM327 uses \r, some cheap BT clones require \r\n
+  bool gotPrompt = false;
+  String probeAti = sendElmCommand("ATI", 900, &gotPrompt);
+  if (!gotPrompt && !hasRealElmReply(probeAti, "ATI")) {
+    gElmEol = "\r\n";
+    SerialBT.write((const uint8_t*)"\r\n", 2);
+    vTaskDelay(pdMS_TO_TICKS(250));
+    while (SerialBT.available()) SerialBT.read();
+    probeAti = sendElmCommand("ATI", 1100, &gotPrompt);
   }
-  String ver = sendElmCommand("ATI", 600);
-  saveDiagField(gObd.diagElmVer, sizeof(gObd.diagElmVer), ver.length() ? ver : r);
 
-  sendElmCommand("ATE0", 500);
+  bool gotZ = false;
+  String r = sendElmCommand("ATZ", 2500, &gotZ);
+  vTaskDelay(pdMS_TO_TICKS(250));
+  while (SerialBT.available()) SerialBT.read();
+  if (!gotZ && !hasRealElmReply(r, "ATZ")) {
+    r = sendElmCommand("ATZ", 2500, &gotZ);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    while (SerialBT.available()) SerialBT.read();
+  }
+
+  sendElmCommand("ATE0", 600);
+  String ver = sendElmCommand("ATI", 800);
+  if (hasRealElmReply(ver, "ATI")) {
+    saveDiagField(gObd.diagElmVer, sizeof(gObd.diagElmVer), ver, "ATI");
+  } else if (hasRealElmReply(probeAti, "ATI")) {
+    saveDiagField(gObd.diagElmVer, sizeof(gObd.diagElmVer), probeAti, "ATI");
+  } else if (hasRealElmReply(r, "ATZ")) {
+    saveDiagField(gObd.diagElmVer, sizeof(gObd.diagElmVer), r, "ATZ");
+  } else {
+    saveDiagField(gObd.diagElmVer, sizeof(gObd.diagElmVer), ver.length() ? ver : r, "ATI");
+  }
+
   sendElmCommand("ATL0", 500);
   sendElmCommand("ATS0", 500);
   sendElmCommand("ATH0", 500);
@@ -801,18 +893,18 @@ bool initElm327Outlander() {
 
   sendElmCommand("ATSP6", 700);
   selectStandardObdHeader();
-  String probe = sendElmCommand("0100", 2000);
+  String probe = sendElmCommand("0100", 2200);
   if (probe.indexOf("41") < 0) {
     sendElmCommand("ATSP0", 700);
-    probe = sendElmCommand("0100", 2500);
+    probe = sendElmCommand("0100", 3500);
   }
-  saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), probe);
+  saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), probe, "0100");
 
-  String dp = sendElmCommand("ATDP", 600);
-  saveDiagField(gObd.diagProto, sizeof(gObd.diagProto), dp);
+  String dp = sendElmCommand("ATDP", 700);
+  saveDiagField(gObd.diagProto, sizeof(gObd.diagProto), dp, "ATDP");
 
-  String rv = sendElmCommand("ATRV", 800);
-  saveDiagField(gObd.diagAtrv, sizeof(gObd.diagAtrv), rv);
+  String rv = sendElmCommand("ATRV", 900);
+  saveDiagField(gObd.diagAtrv, sizeof(gObd.diagAtrv), rv, "ATRV");
   float v = 0;
   if (parseVoltageText(rv, v)) {
     portENTER_CRITICAL(&dataMux);
@@ -821,6 +913,20 @@ bool initElm327Outlander() {
   }
 
   pollOutlanderBmu2101();
+
+  // If connected via auto-saved MAC and the device never responded like an ELM327,
+  // clear the saved MAC after 2 failed inits so it automatically rescans.
+  if (gElmSawPrompt || hasRealElmReply(ver, "ATI") || hasRealElmReply(probeAti, "ATI")) {
+    gBadInitCount = 0;
+  } else if (gConnectedSaved && gCfg.btTarget.length() == 0) {
+    gBadInitCount++;
+    if (gBadInitCount >= 2) {
+      prefs.remove("bt_mac");
+      prefs.remove("bt_name");
+      gBadInitCount = 0;
+    }
+  }
+
   return SerialBT.connected();
 }
 
@@ -839,12 +945,14 @@ bool isLikelyElmName(const String& name) {
   up.toUpperCase();
   return up.indexOf("OBD") >= 0 || up.indexOf("ELM") >= 0 ||
          up.indexOf("V-LINK") >= 0 || up.indexOf("VLINK") >= 0 ||
-         up.indexOf("VGATE") >= 0 || up.indexOf("KONNWEI") >= 0 ||
-         up.indexOf("AUTEL") >= 0 || up.indexOf("CAR") >= 0;
+         up.indexOf("VGATE") >= 0 || up.indexOf("ICAR") >= 0 ||
+         up.indexOf("VIECAR") >= 0 || up.indexOf("CARISTA") >= 0 ||
+         up.indexOf("KONNWEI") >= 0 || up.indexOf("AUTEL") >= 0;
 }
 
 bool connectToElm327() {
   const char* pin = gCfg.btPin.length() ? gCfg.btPin.c_str() : "1234";
+  gConnectedSaved = false;
 
   // 1. If user explicitly set a Bluetooth target Name or MAC in Web Config, try it first!
   if (gCfg.btTarget.length() > 0) {
@@ -854,13 +962,18 @@ bool connectToElm327() {
       setBtStatus(BT_CONNECTING, "CONNECT TARGET MAC");
       if (SerialBT.connect(tgtMac)) {
         prefs.putBytes("bt_mac", tgtMac, 6);
+        prefs.putString("bt_name", gCfg.btTarget);
+        setDiagBtName(gCfg.btTarget.c_str());
         return true;
       }
     } else {
       char msg[28];
       snprintf(msg, sizeof(msg), "CONN %.18s", gCfg.btTarget.c_str());
       setBtStatus(BT_CONNECTING, msg);
-      if (SerialBT.connect(gCfg.btTarget)) return true;
+      if (SerialBT.connect(gCfg.btTarget)) {
+        setDiagBtName(gCfg.btTarget.c_str());
+        return true;
+      }
     }
   }
 
@@ -869,7 +982,19 @@ bool connectToElm327() {
   if (prefs.getBytes("bt_mac", savedMac, 6) == 6) {
     setBtStatus(BT_CONNECTING, "CONNECT SAVED...");
     SerialBT.setPin(pin);
-    if (SerialBT.connect(savedMac)) return true;
+    if (SerialBT.connect(savedMac)) {
+      gConnectedSaved = true;
+      String savedName = prefs.getString("bt_name", "");
+      if (savedName.length() > 0) {
+        setDiagBtName(savedName.c_str());
+      } else {
+        char macTxt[24];
+        snprintf(macTxt, sizeof(macTxt), "MAC %02X:%02X:%02X:%02X",
+                 savedMac[2], savedMac[3], savedMac[4], savedMac[5]);
+        setDiagBtName(macTxt);
+      }
+      return true;
+    }
   }
 
   // 3. Auto-discover nearby Bluetooth Classic ELM327 adapters
@@ -889,9 +1014,19 @@ bool connectToElm327() {
         uint8_t addr[6];
         memcpy(addr, dev->getAddress().getNative(), 6);
         SerialBT.setPin(pin);
-        if (SerialBT.connect(addr)) { prefs.putBytes("bt_mac", addr, 6); return true; }
+        if (SerialBT.connect(addr)) {
+          prefs.putBytes("bt_mac", addr, 6);
+          prefs.putString("bt_name", name);
+          setDiagBtName(name.c_str());
+          return true;
+        }
         SerialBT.setPin("0000");
-        if (SerialBT.connect(addr)) { prefs.putBytes("bt_mac", addr, 6); return true; }
+        if (SerialBT.connect(addr)) {
+          prefs.putBytes("bt_mac", addr, 6);
+          prefs.putString("bt_name", name);
+          setDiagBtName(name.c_str());
+          return true;
+        }
       }
     }
   }
@@ -903,7 +1038,10 @@ bool connectToElm327() {
     snprintf(msg, sizeof(msg), "TRY %s...", target);
     setBtStatus(BT_CONNECTING, msg);
     SerialBT.setPin(pin);
-    if (SerialBT.connect(target)) return true;
+    if (SerialBT.connect(target)) {
+      setDiagBtName(target);
+      return true;
+    }
   }
   return false;
 }
@@ -939,6 +1077,9 @@ void obdTask(void* pvParameters) {
       gForceReconnect = false;
       if (SerialBT.connected()) SerialBT.disconnect();
       prefs.remove("bt_mac");
+      prefs.remove("bt_name");
+      setDiagBtName("-");
+      gBadInitCount = 0;
       vTaskDelay(pdMS_TO_TICKS(300));
     }
 
@@ -986,7 +1127,7 @@ void obdTask(void* pvParameters) {
         portEXIT_CRITICAL(&dataMux);
         ecuOk = true;
       } else if (cycle % 4 == 0) {
-        saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), r);
+        saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), r, "010C");
       }
 
       if (cycle % 4 == 0) {
@@ -1049,7 +1190,7 @@ void obdTask(void* pvParameters) {
         if (pollOutlanderBmu2101()) ecuOk = true;
       }
       String r = sendElmCommand("010C", 500);
-      saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), r);
+      saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), r, "010C");
       if (extractIsoTpPayload(r, "410C", b, 2) >= 2) ecuOk = true;
     }
 
@@ -2131,17 +2272,18 @@ void drawDiagScreen(const ObdData& d) {
   tft.setTextColor(COL_CYAN, COL_HEADER);
   tft.drawString("OBD RAW DIAG v" FW_VERSION " (Tap Back)", 8, 12, 2);
 
-  int y = 32;
+  int y = 28;
   auto row = [&](const char* k, const char* v, uint16_t vc) {
     tft.setTextDatum(TL_DATUM);
     tft.setTextColor(COL_AMBER, COL_BG);
     tft.drawString(k, 8, y, 2);
     tft.setTextColor(vc, COL_BG);
     tft.drawString(v, 78, y, 2);
-    y += 24;
+    y += 21;
   };
 
   row("STATUS:", d.btStatus, d.btState == BT_CONNECTED ? COL_GREEN : COL_RED);
+  row("BT:",     d.diagBtName, COL_CYAN);
   row("ELM:",    d.diagElmVer, COL_TEXT_MAIN);
   row("PROTO:",  d.diagProto, COL_CYAN);
   row("12V:",    d.diagAtrv, COL_GREEN);
@@ -2155,9 +2297,16 @@ void drawDiagScreen(const ObdData& d) {
   snprintf(cBuf, sizeof(cBuf), "80C:%d | AWC:%.14s", d.diagCellCount, d.diagAwc);
   row("EXT:", cBuf, COL_TEXT_DIM);
 
+  char linkBuf[44];
+  snprintf(linkBuf, sizeof(linkBuf), "EOL:%s | >:%s | FC:%s",
+           (gElmEol[1] == '\n') ? "CRLF" : "CR",
+           gElmSawPrompt ? "YES" : "NO",
+           gUseManualFc ? "MAN" : "AUTO");
+  row("LINK:", linkBuf, gElmSawPrompt ? COL_GREEN : COL_RED);
+
   tft.setTextDatum(BC_DATUM);
   tft.setTextColor(COL_TEXT_DIM, COL_BG);
-  tft.drawString(gUseManualFc ? "FC=MANUAL (ATFCSM1) | Tap screen to return" : "FC=AUTO (ATFCSM0) | Tap screen to return", 160, 236, 1);
+  tft.drawString("Tap screen to return | CFG->RESCAN to re-pair", 160, 237, 1);
 }
 
 // ============================================================================

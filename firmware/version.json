@@ -1,7 +1,7 @@
 {
-  "version": "4.2.1",
+  "version": "4.2.2",
   "released": "2026-12-26",
-  "notes": "Fix PWM backlight init order after tft.init() + add versioned obd2_cyd_ili9341_v421_merged.bin filename",
+  "notes": "Auto-detect ELM327 CR vs CRLF terminator, atomic BT SPP writes, longer ATZ wait, stricter ELM BT name filter, auto-clear bad saved MAC, and show BT device/EOL/prompt on OBD RAW DIAG",
   "files": {
     "cyd_ili9341": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd_ili9341_ota.bin",
     "cyd2usb_st7789": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd2usb_st7789_ota.bin"
