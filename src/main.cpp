@@ -116,6 +116,7 @@ struct ObdData {
   float maxInKw       = 0.0f;
   float maxOutKw      = 0.0f;
   bool  hasBmu        = false;
+  bool  hasStdSoc     = false;  // Fallback SOC via Standard OBD-II PID 015B (for ELM327 v2.1)
 
   // --- 80 Individual Cell Voltages (0x761 -> 0x762, PID 2102) ---
   uint16_t cellMv[OUTLANDER_CELL_COUNT] = {0};
@@ -162,6 +163,7 @@ struct ObdData {
   char  diagProto[32]   = "-";
   char  diagAtrv[20]    = "-";
   char  diagStd[32]     = "-";
+  char  diag5B[24]      = "-";
   char  diagBmu[40]     = "-";
   int   diagBmuBytes    = 0;
   int   diagCellCount   = 0;
@@ -197,6 +199,7 @@ uint8_t          gLastMainPage   = VIEW_DRIVE;
 uint8_t          gRotation       = 1;
 bool             gInvertColor    = false;
 bool             gUseManualFc    = true;
+uint8_t          gCustomEcuMode  = 0;     // 0=Full(ATSH+ATCRA+FC), 1=AutoFC(ATSH+ATCRA), 2=Light(ATSH only)
 const char*      gElmEol         = "\r";
 bool             gElmSawPrompt   = false;
 bool             gConnectedSaved = false;
@@ -476,30 +479,64 @@ bool parseVoltageText(const String& raw, float& outV) {
 // Mitsubishi Outlander PHEV ECU Polling Helpers
 // ============================================================================
 void selectStandardObdHeader() {
-  sendElmCommand("ATCRA", 220);
-  sendElmCommand("ATFCSM0", 220);
-  sendElmCommand("ATSH7DF", 220);
+  if (gCustomEcuMode < 2) {
+    sendElmCommand("ATCRA", 500);
+    sendElmCommand("ATFCSM0", 500);
+  }
+  sendElmCommand("ATSH7DF", 500);
 }
 
 void selectCustomEcu(const char* txHdr, const char* rxHdr, bool useFc) {
   char cmd[20];
   snprintf(cmd, sizeof(cmd), "ATSH%s", txHdr);
-  sendElmCommand(cmd, 250);
-  snprintf(cmd, sizeof(cmd), "ATCRA%s", rxHdr);
-  sendElmCommand(cmd, 250);
+  sendElmCommand(cmd, 500);
 
-  if (useFc && gUseManualFc) {
+  // Mode 2 (Light): ATSH only — avoids ATCRA/ATFC* that break some ELM327 v2.1 clones
+  if (gCustomEcuMode == 2) return;
+
+  snprintf(cmd, sizeof(cmd), "ATCRA%s", rxHdr);
+  String rc = sendElmCommand(cmd, 500);
+  if (rc.indexOf('?') >= 0 && gCfg.fcMode == 0) {
+    gCustomEcuMode = 2;
+    gUseManualFc = false;
+    return;
+  }
+
+  if (useFc && gUseManualFc && gCustomEcuMode == 0) {
     snprintf(cmd, sizeof(cmd), "ATFCSH%s", txHdr);
-    String r1 = sendElmCommand(cmd, 250);
-    sendElmCommand("ATFCSD300000", 250);
-    String r3 = sendElmCommand("ATFCSM1", 250);
-    if (r1.indexOf('?') >= 0 || r3.indexOf('?') >= 0) {
+    String r1 = sendElmCommand(cmd, 500);
+    String r2 = sendElmCommand("ATFCSD300000", 500);
+    String r3 = sendElmCommand("ATFCSM1", 500);
+    if (r1.indexOf('?') >= 0 || r2.indexOf('?') >= 0 || r3.indexOf('?') >= 0) {
       gUseManualFc = false;
-      sendElmCommand("ATFCSM0", 220);
+      gCustomEcuMode = 1;
+      sendElmCommand("ATFCSM0", 500);
     }
   } else {
-    sendElmCommand("ATFCSM0", 220);
+    sendElmCommand("ATFCSM0", 500);
   }
+}
+
+// Standard OBD-II Mode 01 PID 5B (Hybrid Battery Pack Remaining Charge)
+// Works over 7DF -> 7E8 even on cheap ELM327 v2.1 clones that block ATSH761!
+bool pollStandardSoc015B() {
+  uint8_t b[2];
+  String r = sendElmCommand("015B", 700);
+  saveDiagField(gObd.diag5B, sizeof(gObd.diag5B), r, "015B");
+  if (extractIsoTpPayload(r, "415B", b, 1) >= 1) {
+    float soc5b = constrain((b[0] * 100.0f) / 255.0f, 0.0f, 100.0f);
+    portENTER_CRITICAL(&dataMux);
+    gObd.hasStdSoc = true;
+    if (!gObd.hasBmu) {
+      gObd.hvSocDisp = soc5b;
+      gObd.hvSocReal = soc5b;
+      computeRangesLocked();
+    }
+    gObd.lastUpdateMs = millis();
+    portEXIT_CRITICAL(&dataMux);
+    return true;
+  }
+  return false;
 }
 
 bool pollOutlanderBmu2101() {
@@ -508,14 +545,36 @@ bool pollOutlanderBmu2101() {
   String r = sendElmCommand("2101", 1500);
   int n = extractIsoTpPayload(r, "6101", d, sizeof(d));
 
-  if (n < 14 && gUseManualFc && gCfg.fcMode == 0) {
-    sendElmCommand("ATFCSM0", 220);
+  // Stage 2: fallback from Manual FC (M0) -> Auto FC (M1)
+  if (n < 14 && gCustomEcuMode == 0 && gCfg.fcMode == 0) {
+    sendElmCommand("ATFCSM0", 500);
     String r2 = sendElmCommand("2101", 1500);
     int n2 = extractIsoTpPayload(r2, "6101", d, sizeof(d));
-    if (n2 >= 14) {
-      gUseManualFc = false;
+    if (n2 > n) {
       r = r2;
       n = n2;
+      if (n2 >= 2) {
+        gUseManualFc = false;
+        gCustomEcuMode = 1;
+      }
+    }
+  }
+
+  // Stage 3: fallback to Light Mode (M2: ATSH761 ONLY, clearing ATCRA filter)
+  // Fixes ELM327 v2.1 clones whose ATCRA762 blocks incoming 762 frames
+  if (n < 14 && gCustomEcuMode < 2 && gCfg.fcMode == 0) {
+    sendElmCommand("ATCRA", 500);
+    sendElmCommand("ATFCSM0", 500);
+    sendElmCommand("ATSH761", 500);
+    String r3 = sendElmCommand("2101", 1500);
+    int n3 = extractIsoTpPayload(r3, "6101", d, sizeof(d));
+    if (n3 > n) {
+      r = r3;
+      n = n3;
+      if (n3 >= 2) {
+        gUseManualFc = false;
+        gCustomEcuMode = 2;
+      }
     }
   }
 
@@ -525,10 +584,23 @@ bool pollOutlanderBmu2101() {
   portEXIT_CRITICAL(&dataMux);
 
   selectStandardObdHeader();
-  if (n < 14 || (d[0] == 0xFF && d[1] == 0xFF)) return false;
+  if (n < 2 || (d[0] == 0xFF && d[1] == 0xFF)) return false;
 
   float socReal = constrain(d[0] * 0.5f - 5.0f, 0.0f, 100.0f);
   float socDisp = constrain(d[1] * 0.5f - 5.0f, 0.0f, 100.0f);
+
+  // Even a 4-byte 1st-frame reply (when FC fails on a clone) already contains Real/Disp SOC!
+  if (n < 14) {
+    portENTER_CRITICAL(&dataMux);
+    gObd.hvSocReal  = socReal;
+    gObd.hvSocDisp  = socDisp;
+    gObd.hasStdSoc  = true;
+    computeRangesLocked();
+    gObd.lastUpdateMs = millis();
+    portEXIT_CRITICAL(&dataMux);
+    return true;
+  }
+
   float cMaxV   = ((uint16_t)d[2] << 8 | d[3]) / 1000.0f;
   uint8_t cMaxId = (d[4] == 0) ? 1 : constrain(d[4], (uint8_t)1, (uint8_t)80);
   float cMinV   = ((uint16_t)d[5] << 8 | d[6]) / 1000.0f;
@@ -842,6 +914,7 @@ bool hasRealElmReply(const String& raw, const char* sentCmd) {
 bool initElm327Outlander() {
   setBtStatus(BT_INIT_ELM, "INIT ELM327...");
   gUseManualFc = (gCfg.fcMode != 2);
+  gCustomEcuMode = (gCfg.fcMode == 2) ? 1 : 0;
   gElmEol = "\r";
   gElmSawPrompt = false;
 
@@ -888,22 +961,26 @@ bool initElm327Outlander() {
   sendElmCommand("ATL0", 500);
   sendElmCommand("ATS0", 500);
   sendElmCommand("ATH0", 500);
+  sendElmCommand("ATAL", 500);
   sendElmCommand("ATCAF1", 500);
   sendElmCommand("ATST64", 500);
 
   sendElmCommand("ATSP6", 700);
   selectStandardObdHeader();
-  String probe = sendElmCommand("0100", 2200);
+  String probe = sendElmCommand("0100", 2500);
   if (probe.indexOf("41") < 0) {
     sendElmCommand("ATSP0", 700);
     probe = sendElmCommand("0100", 3500);
   }
   saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), probe, "0100");
+  vTaskDelay(pdMS_TO_TICKS(60));
+  while (SerialBT.available()) SerialBT.read();
 
-  String dp = sendElmCommand("ATDP", 700);
+  String dp = sendElmCommand("ATDP", 1000);
   saveDiagField(gObd.diagProto, sizeof(gObd.diagProto), dp, "ATDP");
+  vTaskDelay(pdMS_TO_TICKS(40));
 
-  String rv = sendElmCommand("ATRV", 900);
+  String rv = sendElmCommand("ATRV", 1000);
   saveDiagField(gObd.diagAtrv, sizeof(gObd.diagAtrv), rv, "ATRV");
   float v = 0;
   if (parseVoltageText(rv, v)) {
@@ -912,6 +989,10 @@ bool initElm327Outlander() {
     portEXIT_CRITICAL(&dataMux);
   }
 
+  // Probe Standard OBD-II PID 015B (Hybrid SOC %) before switching headers
+  pollStandardSoc015B();
+
+  // Probe Mitsubishi BMU 0x761 -> 0x762 PID 2101 (auto-falls back M0 -> M1 -> M2)
   pollOutlanderBmu2101();
 
   // If connected via auto-saved MAC and the device never responded like an ELM327,
@@ -1142,18 +1223,24 @@ void obdTask(void* pvParameters) {
         }
       }
 
-      if (now - lastBmuMs >= 2000) {
+      if (now - lastBmuMs >= (gObd.hasBmu ? 2000UL : 6000UL)) {
         lastBmuMs = now;
         if (pollOutlanderBmu2101()) ecuOk = true;
+      }
+      if (!gObd.hasBmu && (cycle % 4 == 2)) {
+        if (pollStandardSoc015B()) ecuOk = true;
       }
       if (now - lastMotMs >= 4000) {
         lastMotMs = now;
         if (pollOutlanderMotorTemps()) ecuOk = true;
       }
     } else if (curView == VIEW_BATT || curView == VIEW_DETAIL) {
-      if (now - lastBmuMs >= 1000) {
+      if (now - lastBmuMs >= (gObd.hasBmu ? 1000UL : 5000UL)) {
         lastBmuMs = now;
         if (pollOutlanderBmu2101()) ecuOk = true;
+      }
+      if (!gObd.hasBmu && (cycle % 2 == 0)) {
+        if (pollStandardSoc015B()) ecuOk = true;
       }
       if (curView == VIEW_DETAIL && (now - lastObcMs >= 8000)) {
         lastObcMs = now;
@@ -1184,10 +1271,13 @@ void obdTask(void* pvParameters) {
       if (doCluster) lastClusterMs = now;
       if (pollOutlanderChassis(doCluster)) ecuOk = true;
     } else {
-      // DIAG / SETTINGS: probe standard + BMU
-      if (now - lastBmuMs >= 1500) {
+      // DIAG / SETTINGS: probe standard + 015B + BMU
+      if (now - lastBmuMs >= 2500) {
         lastBmuMs = now;
         if (pollOutlanderBmu2101()) ecuOk = true;
+      }
+      if (cycle % 2 == 0) {
+        if (pollStandardSoc015B()) ecuOk = true;
       }
       String r = sendElmCommand("010C", 500);
       saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), r, "010C");
@@ -1582,40 +1672,42 @@ void drawStaticDashboard() {
 // Page 1 Updater: DRIVE (Circular Speed + EV Range + RPM + HV/MOT/FUEL)
 // ============================================================================
 void updateDrivePage(const ObdData& d) {
+  const bool hasEv = d.hasBmu || d.hasStdSoc;
+
   // Top EV Battery Strip
-  int socInt = d.hasBmu ? (int)roundf(d.hvSocDisp) : -1;
-  int kwhDeci = d.hasBmu ? (int)roundf(d.hvUsableKwh * 10.0f) : -1;
+  int socInt = hasEv ? (int)roundf(d.hvSocDisp) : -1;
+  int kwhDeci = hasEv ? (int)roundf(d.hvUsableKwh * 10.0f) : -1;
   int stripKey = socInt * 1000 + kwhDeci;
   if (stripKey != prevTopBarVal) {
     prevTopBarVal = stripKey;
     tft.fillRoundRect(7, 25, 306, 17, 4, COL_CARD);
 
-    uint16_t bCol = !d.hasBmu ? COL_TEXT_DIM : (socInt <= 20 ? COL_RED : (socInt <= 35 ? COL_AMBER : COL_GREEN));
+    uint16_t bCol = !hasEv ? COL_TEXT_DIM : (socInt <= 20 ? COL_RED : (socInt <= 35 ? COL_AMBER : COL_GREEN));
     tft.drawRect(12, 29, 17, 9, bCol);
     tft.fillRect(29, 31, 2, 5, bCol);
-    if (d.hasBmu) {
+    if (hasEv) {
       int fw = map(constrain(socInt, 0, 100), 0, 100, 0, 13);
       if (fw > 0) tft.fillRect(14, 31, fw, 5, bCol);
     }
 
     char bt[12];
-    if (d.hasBmu) snprintf(bt, sizeof(bt), "EV %d%%", socInt);
-    else          strcpy(bt, "EV --%");
+    if (hasEv) snprintf(bt, sizeof(bt), "EV %d%%", socInt);
+    else       strcpy(bt, "EV --%");
     tft.setTextDatum(ML_DATUM);
     tft.setTextColor(bCol, COL_CARD);
     tft.drawString(bt, 35, 34, 2);
 
     tft.fillRoundRect(92, 30, 136, 7, 3, COL_BAR_BG);
-    if (d.hasBmu) {
+    if (hasEv) {
       int bw = map(constrain(socInt, 0, 100), 0, 100, 0, 136);
       if (bw > 3) tft.fillRoundRect(92, 30, bw, 7, 3, bCol);
     }
 
     char kw[14];
-    if (d.hasBmu) snprintf(kw, sizeof(kw), "%.1f kWh", d.hvUsableKwh);
-    else          strcpy(kw, "--.- kWh");
+    if (hasEv) snprintf(kw, sizeof(kw), "%.1f kWh", d.hvUsableKwh);
+    else       strcpy(kw, "--.- kWh");
     tft.setTextDatum(MR_DATUM);
-    tft.setTextColor(d.hasBmu ? COL_CYAN : COL_TEXT_DIM, COL_CARD);
+    tft.setTextColor(hasEv ? COL_CYAN : COL_TEXT_DIM, COL_CARD);
     tft.drawString(kw, 308, 34, 2);
   }
 
@@ -1623,13 +1715,13 @@ void updateDrivePage(const ObdData& d) {
   updateCircularSpeedGauge(d.speedKmh, d.hasSpeed);
 
   // Right Top: EV RANGE (replaces 12V BATT)
-  int rngKey = d.hasBmu ? (d.evRangeKm * 10000 + d.totalRangeKm * 10 + (d.hasFuel ? 1 : 0)) : -1;
+  int rngKey = hasEv ? (d.evRangeKm * 10000 + d.totalRangeKm * 10 + (d.hasFuel ? 1 : 0)) : -1;
   if (rngKey != prevHeroR) {
     prevHeroR = rngKey;
     char buf[14];
     uint16_t col = COL_CYAN;
     int pct = 0;
-    if (!d.hasBmu) { strcpy(buf, "-- km"); col = COL_TEXT_DIM; }
+    if (!hasEv) { strcpy(buf, "-- km"); col = COL_TEXT_DIM; }
     else {
       snprintf(buf, sizeof(buf), "%d km", d.evRangeKm);
       pct = map(constrain(d.evRangeKm, 0, 55), 0, 55, 0, 100);
@@ -1640,7 +1732,7 @@ void updateDrivePage(const ObdData& d) {
     tft.fillRect(171, 90, 135, 11, COL_CARD);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(COL_TEXT_DIM, COL_CARD);
-    if (d.hasBmu) {
+    if (hasEv) {
       char sub[24];
       if (d.hasFuel) snprintf(sub, sizeof(sub), "TOT %dkm | F %d%%", d.totalRangeKm, d.fuelPct);
       else           snprintf(sub, sizeof(sub), "USABLE %.1f kWh", d.hvUsableKwh);
@@ -1729,7 +1821,9 @@ void updateDrivePage(const ObdData& d) {
 // Page 2 Updater: EV BATT & RANGE OVERVIEW
 // ============================================================================
 void updateBattPage(const ObdData& d) {
-  int lit = d.hasBmu ? map(constrain((int)roundf(d.hvSocDisp), 0, 100), 0, 100, 0, 32) : 0;
+  const bool hasEv = d.hasBmu || d.hasStdSoc;
+
+  int lit = hasEv ? map(constrain((int)roundf(d.hvSocDisp), 0, 100), 0, 100, 0, 32) : 0;
   if (lit != prevTopBarVal) {
     prevTopBarVal = lit;
     for (int i = 0; i < 32; i++) {
@@ -1739,13 +1833,13 @@ void updateBattPage(const ObdData& d) {
     }
   }
 
-  int socKey = d.hasBmu ? ((int)roundf(d.hvSocDisp * 10) * 1000 + (int)roundf(d.hvSocReal * 10)) : -999;
+  int socKey = hasEv ? ((int)roundf(d.hvSocDisp * 10) * 1000 + (int)roundf(d.hvSocReal * 10)) : -999;
   if (socKey != prevHeroL) {
     prevHeroL = socKey;
     char buf[10];
     uint16_t col = COL_GREEN;
     int pct = 0;
-    if (!d.hasBmu) { strcpy(buf, "--.-"); col = COL_TEXT_DIM; }
+    if (!hasEv) { strcpy(buf, "--.-"); col = COL_TEXT_DIM; }
     else {
       snprintf(buf, sizeof(buf), "%.1f", d.hvSocDisp);
       pct = constrain((int)roundf(d.hvSocDisp), 0, 100);
@@ -1756,21 +1850,22 @@ void updateBattPage(const ObdData& d) {
     tft.fillRect(14, 111, 135, 11, COL_CARD);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(COL_TEXT_DIM, COL_CARD);
-    if (d.hasBmu) {
+    if (hasEv) {
       char sub[26];
-      snprintf(sub, sizeof(sub), "REAL %.1f%% | %.1fkWh", d.hvSocReal, d.hvUsableKwh);
+      if (d.hasBmu) snprintf(sub, sizeof(sub), "REAL %.1f%% | %.1fkWh", d.hvSocReal, d.hvUsableKwh);
+      else          snprintf(sub, sizeof(sub), "OBD 015B | %.1fkWh", d.hvUsableKwh);
       tft.drawString(sub, 81, 116, 1);
     }
     drawProgressBar(14, 124, 135, 5, pct, col);
   }
 
-  int rngKey = d.hasBmu ? (d.evRangeKm * 1000 + d.totalRangeKm) : -999;
+  int rngKey = hasEv ? (d.evRangeKm * 1000 + d.totalRangeKm) : -999;
   if (rngKey != prevHeroR) {
     prevHeroR = rngKey;
     char buf[10];
     uint16_t col = COL_CYAN;
     int pct = 0;
-    if (!d.hasBmu) { strcpy(buf, "---"); col = COL_TEXT_DIM; }
+    if (!hasEv) { strcpy(buf, "---"); col = COL_TEXT_DIM; }
     else {
       snprintf(buf, sizeof(buf), "%d", d.evRangeKm);
       pct = map(constrain(d.evRangeKm, 0, 55), 0, 55, 0, 100);
@@ -1781,7 +1876,7 @@ void updateBattPage(const ObdData& d) {
     tft.fillRect(171, 111, 135, 11, COL_CARD);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(COL_TEXT_DIM, COL_CARD);
-    if (d.hasBmu) {
+    if (hasEv) {
       char sub[26];
       if (d.hasFuel) snprintf(sub, sizeof(sub), "TOT %dkm | FUEL %d%%", d.totalRangeKm, d.fuelPct);
       else           snprintf(sub, sizeof(sub), "OUTLANDER 13.8kWh");
@@ -2291,17 +2386,18 @@ void drawDiagScreen(const ObdData& d) {
 
   char bmuHdr[20];
   snprintf(bmuHdr, sizeof(bmuHdr), "BMU(%d):", d.diagBmuBytes);
-  row(bmuHdr, d.diagBmu, d.diagBmuBytes >= 14 ? COL_GREEN : COL_RED);
+  row(bmuHdr, d.diagBmu, d.diagBmuBytes >= 2 ? COL_GREEN : COL_RED);
 
-  char cBuf[36];
-  snprintf(cBuf, sizeof(cBuf), "80C:%d | AWC:%.14s", d.diagCellCount, d.diagAwc);
-  row("EXT:", cBuf, COL_TEXT_DIM);
+  char cBuf[40];
+  snprintf(cBuf, sizeof(cBuf), "5B:%.12s | 80C:%d", d.diag5B, d.diagCellCount);
+  row("EXT:", cBuf, d.hasStdSoc ? COL_GREEN : COL_TEXT_DIM);
 
+  const char* mStr = (gCustomEcuMode == 0) ? "M0:FC" : (gCustomEcuMode == 1 ? "M1:AUTO" : "M2:LITE");
   char linkBuf[44];
-  snprintf(linkBuf, sizeof(linkBuf), "EOL:%s | >:%s | FC:%s",
+  snprintf(linkBuf, sizeof(linkBuf), "EOL:%s | >:%s | %s",
            (gElmEol[1] == '\n') ? "CRLF" : "CR",
-           gElmSawPrompt ? "YES" : "NO",
-           gUseManualFc ? "MAN" : "AUTO");
+           gElmSawPrompt ? "Y" : "N",
+           mStr);
   row("LINK:", linkBuf, gElmSawPrompt ? COL_GREEN : COL_RED);
 
   tft.setTextDatum(BC_DATUM);
