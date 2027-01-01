@@ -22,9 +22,9 @@ struct AppConfig {
   // Mitsubishi Outlander PHEV Calibration (Thailand GG3W 2.4L 13.8kWh / 45L defaults)
   float   nominalAh      = 46.0f;  // 20..80 Ah
   float   socFloor       = 26.0f;  // 10..40 %
-  float   kmPerKwh       = 5.2f;   // 2.0..10.0 km/kWh
+  float   kmPerKwh       = 7.2f;   // 2.0..12.0 km/kWh
   float   fuelTankL      = 45.0f;  // 20..80 L
-  float   kmPerLiter     = 13.5f;  // 5.0..25.0 km/L
+  float   kmPerLiter     = 11.8f;  // 5.0..25.0 km/L
 
   // Alerts & Rear RGB LED
   int16_t warnHvTempC    = 43;     // 30..60 C
@@ -48,7 +48,7 @@ inline void clampAppConfig(AppConfig& c) {
   if (c.fcMode > 2) c.fcMode = 0;
   c.nominalAh      = constrain(c.nominalAh, 20.0f, 80.0f);
   c.socFloor       = constrain(c.socFloor, 10.0f, 45.0f);
-  c.kmPerKwh       = constrain(c.kmPerKwh, 2.0f, 10.0f);
+  c.kmPerKwh       = constrain(c.kmPerKwh, 2.0f, 12.0f);
   c.fuelTankL      = constrain(c.fuelTankL, 20.0f, 80.0f);
   c.kmPerLiter     = constrain(c.kmPerLiter, 5.0f, 25.0f);
   c.warnHvTempC    = (int16_t)constrain((int)c.warnHvTempC, 30, 60);
@@ -70,9 +70,9 @@ inline void loadAppConfig(Preferences& prefs, AppConfig& c) {
 
   c.nominalAh      = prefs.getFloat("nom_ah", 46.0f);
   c.socFloor       = prefs.getFloat("soc_flr", 26.0f);
-  c.kmPerKwh       = prefs.getFloat("km_kwh", 5.2f);
+  c.kmPerKwh       = prefs.getFloat("km_kwh", 7.2f);
   c.fuelTankL      = prefs.getFloat("tank_l", 45.0f);
-  c.kmPerLiter     = prefs.getFloat("km_ltr", 13.5f);
+  c.kmPerLiter     = prefs.getFloat("km_ltr", 11.8f);
 
   c.warnHvTempC    = prefs.getShort("w_hvt", 43);
   c.warnMotTempC   = prefs.getShort("w_mott", 82);

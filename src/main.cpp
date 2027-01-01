@@ -120,6 +120,7 @@ struct ObdData {
   float maxInKw       = 0.0f;
   float maxOutKw      = 0.0f;
   bool  hasBmu        = false;
+  bool  hasHvTemp     = false;  // Verified HV module temps from BMU 0x761 PID 2103
   bool  hasStdSoc     = false;  // Fallback SOC via Standard OBD-II PID 015B (for ELM327 v2.1)
 
   // --- 80 Individual Cell Voltages (0x761 -> 0x762, PID 2102) ---
@@ -317,12 +318,19 @@ ObdData readObdSnapshot() {
 
 void computeRangesLocked() {
   float capAh = (gObd.hvCapAh > 5.0f && gObd.hvCapAh <= 80.0f) ? gObd.hvCapAh : gCfg.nominalAh;
-  float packNominalKwh = (capAh * 300.0f) / 1000.0f;
-
   float floorPct = constrain(gCfg.socFloor, 10.0f, 45.0f);
-  float usableFrac = constrain((gObd.hvSocDisp - floorPct) / (100.0f - floorPct), 0.0f, 1.0f);
-  float usableMaxKwh = packNominalKwh * ((100.0f - floorPct) / 100.0f);
-  gObd.hvUsableKwh = usableFrac * usableMaxKwh;
+
+  // 80-cell NMC pack averages ~310V under normal EV discharge (3.875V/cell)
+  if (gObd.hvCapAh > 5.0f && gObd.hvRemAh > 0.1f) {
+    float reserveAh = capAh * (floorPct / 100.0f);
+    float usableAh  = max(0.0f, gObd.hvRemAh - reserveAh);
+    gObd.hvUsableKwh = (usableAh * 310.0f) / 1000.0f;
+  } else {
+    float packNominalKwh = (capAh * 310.0f) / 1000.0f;
+    float usableFrac = constrain((gObd.hvSocDisp - floorPct) / (100.0f - floorPct), 0.0f, 1.0f);
+    float usableMaxKwh = packNominalKwh * ((100.0f - floorPct) / 100.0f);
+    gObd.hvUsableKwh = usableFrac * usableMaxKwh;
+  }
   gObd.evRangeKm = (int)roundf(gObd.hvUsableKwh * gCfg.kmPerKwh);
 
   int fuelRangeKm = 0;
@@ -737,9 +745,6 @@ bool pollOutlanderBmu2101() {
     }
   }
 
-  int tMaxC = (int)d[10] - 50;
-  int tMinC = (int)d[12] - 50;
-
   float resMax = (n >= 27) ? (d[25] / 10.0f) : 0.0f;
   float resMin = (n >= 27) ? (d[26] / 10.0f) : 0.0f;
   float capAh  = (n >= 29) ? (((uint16_t)d[27] << 8 | d[28]) / 10.0f) : 0.0f;
@@ -768,8 +773,6 @@ bool pollOutlanderBmu2101() {
   gObd.cellMaxId  = cMaxId;
   gObd.cellMinId  = cMinId;
   gObd.hvPackV    = packV;
-  gObd.hvTempMaxC = constrain(tMaxC, -30, 95);
-  gObd.hvTempMinC = constrain(tMinC, -30, 95);
   if (n >= 27) {
     gObd.resMaxMohm = resMax;
     gObd.resMinMohm = resMin;
@@ -787,6 +790,39 @@ bool pollOutlanderBmu2101() {
   gObd.batFanPct  = fanPct;
   gObd.hasBmu     = true;
   computeRangesLocked();
+  gObd.lastUpdateMs = millis();
+  portEXIT_CRITICAL(&dataMux);
+  return true;
+}
+
+// Verified Mitsubishi BMU 0x761 -> 0x762 PID 2103: Battery Module Temperature Sensors (byte - 50 C)
+bool pollOutlanderBmuTemps2103() {
+  uint8_t d[80];
+  selectCustomEcu("761", "762", true);
+  String r = sendElmCommand("2103", 1600);
+  int n = extractIsoTpPayload(r, "6103", d, sizeof(d));
+  selectStandardObdHeader();
+
+  if (n < 6) return false;
+
+  int maxT = -999;
+  int minT =  999;
+  int valid = 0;
+  for (int i = 0; i < n; i++) {
+    uint8_t raw = d[i];
+    if (raw == 0x00 || raw == 0xFE || raw == 0xFF) continue;
+    int t = (int)raw - 50;
+    if (t < -25 || t > 85) continue;
+    if (t > maxT) maxT = t;
+    if (t < minT) minT = t;
+    valid++;
+  }
+  if (valid < 4) return false;
+
+  portENTER_CRITICAL(&dataMux);
+  gObd.hvTempMaxC = maxT;
+  gObd.hvTempMinC = minT;
+  gObd.hasHvTemp  = true;
   gObd.lastUpdateMs = millis();
   portEXIT_CRITICAL(&dataMux);
   return true;
@@ -1122,7 +1158,9 @@ bool initElm327Outlander() {
   pollStandardSoc015B();
 
   // Probe Mitsubishi BMU 0x761 -> 0x762 PID 2101 (auto-falls back M0 -> M1 -> M2)
-  pollOutlanderBmu2101();
+  if (pollOutlanderBmu2101()) {
+    pollOutlanderBmuTemps2103();
+  }
 
   // If connected via auto-saved MAC and the device never responded like an ELM327,
   // clear the saved MAC after 2 failed inits so it automatically rescans.
@@ -1441,6 +1479,7 @@ void obdTask(void* pvParameters) {
   uint32_t cycle = 0;
   uint32_t noEcuCount = 0;
   uint32_t lastBmuMs = 0;
+  uint32_t lastHvTempMs = 0;
   uint32_t lastCellsMs = 0;
   uint32_t lastObcMs = 0;
   uint32_t lastMotMs = 0;
@@ -1477,6 +1516,7 @@ void obdTask(void* pvParameters) {
         if (initElm327Outlander()) {
           noEcuCount = 0;
           lastBmuMs = millis();
+          lastHvTempMs = millis();
           setBtStatus(BT_NO_ECU, "BT OK/WAIT ECU");
         } else {
           obdTransportDisconnect();
@@ -1535,6 +1575,10 @@ void obdTask(void* pvParameters) {
         lastBmuMs = now;
         if (pollOutlanderBmu2101()) ecuOk = true;
       }
+      if (gObd.hasBmu && (now - lastHvTempMs >= 5000UL || !gObd.hasHvTemp)) {
+        lastHvTempMs = now;
+        if (pollOutlanderBmuTemps2103()) ecuOk = true;
+      }
       if (!gObd.hasBmu && (cycle % 4 == 2)) {
         if (pollStandardSoc015B()) ecuOk = true;
       }
@@ -1546,6 +1590,10 @@ void obdTask(void* pvParameters) {
       if (now - lastBmuMs >= (gObd.hasBmu ? 1000UL : 5000UL)) {
         lastBmuMs = now;
         if (pollOutlanderBmu2101()) ecuOk = true;
+      }
+      if (gObd.hasBmu && (now - lastHvTempMs >= 4000UL || !gObd.hasHvTemp)) {
+        lastHvTempMs = now;
+        if (pollOutlanderBmuTemps2103()) ecuOk = true;
       }
       if (!gObd.hasBmu && (cycle % 2 == 0)) {
         if (pollStandardSoc015B()) ecuOk = true;
@@ -1660,6 +1708,7 @@ ObdData generateDemoData() {
 
   d.hvTempMaxC = constrain((int)(35 + 3 * sinf(t * 0.2f)), 30, 41);
   d.hvTempMinC = d.hvTempMaxC - 2;
+  d.hasHvTemp  = true;
   d.batFanPct  = (d.hvTempMaxC >= 36) ? 45 : 25;
   d.fMotTempC  = 48 + (int)(7 * sinf(t * 0.25f));
   d.rMotTempC  = 45 + (int)(5 * sinf(t * 0.25f));
@@ -2073,7 +2122,7 @@ void updateDrivePage(const ObdData& d) {
   }
 
   // Bottom 3 Cards: HV TEMP | MOT TEMP | FUEL
-  int hvT = d.hasBmu ? d.hvTempMaxC : -999;
+  int hvT = d.hasHvTemp ? d.hvTempMaxC : -999;
   if (hvT != prevCard2) {
     prevCard2 = hvT;
     char buf[8];
@@ -2227,7 +2276,7 @@ void updateBattPage(const ObdData& d) {
     drawProgressBar(171, 179, 135, 3, pct, col);
   }
 
-  int tKey = d.hasBmu ? (d.hvTempMaxC * 100 + d.hvTempMinC) : -999;
+  int tKey = d.hasHvTemp ? (d.hvTempMaxC * 100 + d.hvTempMinC) : -999;
   if (tKey != prevCard3) {
     prevCard3 = tKey;
     char buf[14];
@@ -2620,7 +2669,7 @@ void updateDashboard(const ObdData& d) {
   else if (gView == VIEW_CELLS)   updateCellsPage(d);
   else if (gView == VIEW_CHASSIS) updateChassisPage(d);
 
-  bool overheat = (d.hasBmu && d.hvTempMaxC >= gCfg.warnHvTempC) ||
+  bool overheat = (d.hasHvTemp && d.hvTempMaxC >= gCfg.warnHvTempC) ||
                   (d.hasMotorTemp && max(d.fMotTempC, d.rMotTempC) >= gCfg.warnMotTempC);
   bool highRpm  = d.hasRpm && d.rpm >= gCfg.warnRpm;
   bool overSpd  = (gCfg.warnSpeedKmh > 0) && d.hasSpeed && d.speedKmh >= gCfg.warnSpeedKmh;

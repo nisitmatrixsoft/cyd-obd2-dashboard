@@ -1,7 +1,7 @@
 {
-  "version": "4.3.1",
+  "version": "4.3.2",
   "released": "2027-01-01",
-  "notes": "Fix Vgate iCar Pro BLE 4.0 (IOS-Vlink) notifications by using ATT Write Request (response=true) on CCCD 0x2902 and preferring Write With Response on 0x2AF1",
+  "notes": "Fix HV battery temperature by polling BMU 0x761 PID 2103 (66 module sensors, byte-50C) instead of bogus 2101 bytes, use BMU hvRemAh at 310V for usable kWh, and tune TH GG3W EV/Fuel range defaults (7.2 km/kWh, 11.8 km/L)",
   "files": {
     "cyd_ili9341": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd_ili9341_ota.bin",
     "cyd2usb_st7789": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd2usb_st7789_ota.bin"

@@ -471,13 +471,13 @@ static String buildPortalHtml() {
      + String(c.nominalAh, 1) + "'></div>";
   h += "<div><label>EV SOC Floor (%)</label><input type='number' step='0.5' min='10' max='45' name='soc_flr' value='"
      + String(c.socFloor, 1) + "'></div>";
-  h += "<div><label>EV Efficiency (km/kWh)</label><input type='number' step='0.1' min='2' max='10' name='km_kwh' value='"
+  h += "<div><label>EV Efficiency (km/kWh)</label><input type='number' step='0.1' min='2' max='12' name='km_kwh' value='"
      + String(c.kmPerKwh, 1) + "'></div>";
   h += "<div><label>Fuel Tank (Liters)</label><input type='number' step='1' min='20' max='80' name='tank_l' value='"
      + String(c.fuelTankL, 1) + "'></div>";
   h += "<div><label>Fuel Econ (km/L)</label><input type='number' step='0.1' min='5' max='25' name='km_ltr' value='"
      + String(c.kmPerLiter, 1) + "'></div></div>"
-     + "<div class='hint'>TH GG3W defaults: 46.0 Ah (13.8kWh), 26%, 5.2 km/kWh, 45L, 13.5 km/L</div></div>";
+     + "<div class='hint'>TH GG3W defaults: 46.0 Ah (13.8kWh), 26%, 7.2 km/kWh, 45L, 11.8 km/L</div></div>";
 
   // Card 4: Alerts & LED
   h += F("<div class='card'><h3>4. Warnings &amp; Alert LED</h3><div class='grid2'>");
