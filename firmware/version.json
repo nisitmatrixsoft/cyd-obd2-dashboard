@@ -1,7 +1,7 @@
 {
-  "version": "4.3.0",
+  "version": "4.3.1",
   "released": "2027-01-01",
-  "notes": "Add native NimBLE Bluetooth 4.0 BLE client for Vgate iCar Pro BLE 4.0 (IOS-Vlink / 0x18F0 / 0xFFF0 / 0xFFE0 / E7810A71 / dynamic GATT) with 185-byte MTU for full Outlander PHEV BMU/80-cell/S-AWC data",
+  "notes": "Fix Vgate iCar Pro BLE 4.0 (IOS-Vlink) notifications by using ATT Write Request (response=true) on CCCD 0x2902 and preferring Write With Response on 0x2AF1",
   "files": {
     "cyd_ili9341": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd_ili9341_ota.bin",
     "cyd2usb_st7789": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd2usb_st7789_ota.bin"

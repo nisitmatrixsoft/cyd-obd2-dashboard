@@ -190,12 +190,15 @@ SPIClass touchSPI(VSPI);
 XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
 
 #ifdef USE_BLE_OBD
-NimBLEClient*               gBleClient = nullptr;
-NimBLERemoteCharacteristic* gChrWrite  = nullptr;
-NimBLERemoteCharacteristic* gChrNotify = nullptr;
+NimBLEClient*               gBleClient    = nullptr;
+NimBLERemoteCharacteristic* gChrWrite     = nullptr;
+NimBLERemoteCharacteristic* gChrNotify    = nullptr;
 String                      gBleRxBuf;
-SemaphoreHandle_t           gBleRxMux  = nullptr;
-volatile bool               gBlePrompt = false;
+SemaphoreHandle_t           gBleRxMux     = nullptr;
+volatile bool               gBlePrompt    = false;
+volatile uint32_t           gBleRxBytes   = 0;
+bool                        gBleWriteResp = true;
+char                        gBleSvcTag[12]= "-";
 #else
 BluetoothSerial SerialBT;
 #endif
@@ -356,6 +359,7 @@ uint16_t awcModeColor(uint8_t mode) {
 void bleNotifyCallback(NimBLERemoteCharacteristic* chr, uint8_t* data, size_t len, bool isNotify) {
   (void)chr; (void)isNotify;
   if (!data || len == 0) return;
+  gBleRxBytes += len;
   if (gBleRxMux && xSemaphoreTake(gBleRxMux, pdMS_TO_TICKS(50)) == pdTRUE) {
     for (size_t i = 0; i < len; i++) {
       char c = (char)data[i];
@@ -399,9 +403,12 @@ void obdTransportDrain() {
 
 bool obdTransportWriteRaw(const uint8_t* data, size_t len) {
   if (!obdTransportConnected() || !data || len == 0) return false;
-  bool preferResp = !gChrWrite->canWriteNoResponse();
-  if (gChrWrite->writeValue(data, len, preferResp)) return true;
-  return gChrWrite->writeValue(data, len, !preferResp);
+  if (gChrWrite->writeValue(data, len, gBleWriteResp)) return true;
+  if (gChrWrite->writeValue(data, len, !gBleWriteResp)) {
+    gBleWriteResp = !gBleWriteResp;
+    return true;
+  }
+  return false;
 }
 
 String sendElmCommand(const char* cmd, uint32_t timeoutMs = 1000, bool* outGotPrompt = nullptr) {
@@ -1040,9 +1047,16 @@ bool initElm327Outlander() {
   vTaskDelay(pdMS_TO_TICKS(150));
   obdTransportDrain();
 
-  // Auto-detect EOL: standard ELM327/Vgate uses \r, some cheap clones require \r\n
+  // Auto-detect EOL & BLE write response mode
   bool gotPrompt = false;
   String probeAti = sendElmCommand("ATI", 900, &gotPrompt);
+#ifdef USE_BLE_OBD
+  if (!gotPrompt && probeAti.length() == 0) {
+    // Flip Write-With-Response vs Write-Without-Response and retry ATI with \r
+    gBleWriteResp = !gBleWriteResp;
+    probeAti = sendElmCommand("ATI", 1000, &gotPrompt);
+  }
+#endif
   if (!gotPrompt && !hasRealElmReply(probeAti, "ATI")) {
     gElmEol = "\r\n";
     obdTransportWriteRaw((const uint8_t*)"\r\n", 2);
@@ -1151,18 +1165,29 @@ bool isLikelyElmName(const String& name) {
 #ifdef USE_BLE_OBD
 bool trySubscribeChr(NimBLERemoteCharacteristic* cN) {
   if (!cN) return false;
-  if (cN->canNotify() && cN->subscribe(true, bleNotifyCallback)) return true;
-  if (cN->canIndicate() && cN->subscribe(false, bleNotifyCallback)) return true;
+  // CRITICAL: BLE CCCD (0x2902) requires ATT Write Request (3rd param response=true)!
+  // Vgate IOS-Vlink (0x18F0 / 0x2AF0) silently ignores Write-Without-Response on CCCD.
+  if (cN->canNotify()) {
+    if (cN->subscribe(true, bleNotifyCallback, true)) return true;
+    if (cN->subscribe(true, bleNotifyCallback, false)) return true;
+  }
+  if (cN->canIndicate()) {
+    if (cN->subscribe(false, bleNotifyCallback, true)) return true;
+    if (cN->subscribe(false, bleNotifyCallback, false)) return true;
+  }
   return false;
 }
 
 bool bindVgateBleCharacteristics(NimBLEClient* client) {
+  gBleRxBytes = 0;
+  strcpy(gBleSvcTag, "-");
+
   // 1. Known 16-bit Vgate iCar Pro BLE 4.0 / ELM327 BLE triplets
-  struct Uuid16Triplet { uint16_t svc; uint16_t rxNotify; uint16_t txWrite; };
+  struct Uuid16Triplet { uint16_t svc; uint16_t rxNotify; uint16_t txWrite; const char* tag; };
   const Uuid16Triplet table16[] = {
-    {0x18F0, 0x2AF0, 0x2AF1}, // Vgate iCar Pro BLE 4.0 / 2S / vLinker (primary)
-    {0xFFF0, 0xFFF1, 0xFFF2}, // Generic ELM327 BLE / Vgate alt
-    {0xFFE0, 0xFFE1, 0xFFE1}  // HM-10 / Viecar / Vgate alt
+    {0x18F0, 0x2AF0, 0x2AF1, "18F0"}, // Vgate iCar Pro BLE 4.0 / 2S / vLinker (primary)
+    {0xFFF0, 0xFFF1, 0xFFF2, "FFF0"}, // Generic ELM327 BLE / Vgate alt
+    {0xFFE0, 0xFFE1, 0xFFE1, "FFE0"}  // HM-10 / Viecar / Vgate alt
   };
   for (const auto& t : table16) {
     NimBLERemoteService* svc = client->getService(NimBLEUUID(t.svc));
@@ -1170,21 +1195,25 @@ bool bindVgateBleCharacteristics(NimBLEClient* client) {
     NimBLERemoteCharacteristic* cN = svc->getCharacteristic(NimBLEUUID(t.rxNotify));
     NimBLERemoteCharacteristic* cW = svc->getCharacteristic(NimBLEUUID(t.txWrite));
     if (cN && cW && trySubscribeChr(cN)) {
-      gChrNotify = cN;
-      gChrWrite  = cW;
+      gChrNotify    = cN;
+      gChrWrite     = cW;
+      gBleWriteResp = cW->canWrite(); // Prefer Write-With-Response (required by Vgate 2AF1)
+      strncpy(gBleSvcTag, t.tag, sizeof(gBleSvcTag) - 1);
       return true;
     }
   }
 
   // 2. Known 128-bit Vgate & Nordic UART Services
-  struct Uuid128Triplet { const char* svc; const char* rxNotify; const char* txWrite; };
+  struct Uuid128Triplet { const char* svc; const char* rxNotify; const char* txWrite; const char* tag; };
   const Uuid128Triplet table128[] = {
     {"e7810a71-73ae-499d-8c15-faa9aef0c3f2",
      "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f",
-     "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f"},
+     "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f",
+     "E781"},
     {"6e400001-b5a3-f393-e0a9-e50e24dcca9e",
      "6e400003-b5a3-f393-e0a9-e50e24dcca9e",
-     "6e400002-b5a3-f393-e0a9-e50e24dcca9e"}
+     "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
+     "NUS"}
   };
   for (const auto& t : table128) {
     NimBLERemoteService* svc = client->getService(NimBLEUUID(t.svc));
@@ -1192,8 +1221,10 @@ bool bindVgateBleCharacteristics(NimBLEClient* client) {
     NimBLERemoteCharacteristic* cN = svc->getCharacteristic(NimBLEUUID(t.rxNotify));
     NimBLERemoteCharacteristic* cW = svc->getCharacteristic(NimBLEUUID(t.txWrite));
     if (cN && cW && trySubscribeChr(cN)) {
-      gChrNotify = cN;
-      gChrWrite  = cW;
+      gChrNotify    = cN;
+      gChrWrite     = cW;
+      gBleWriteResp = cW->canWrite();
+      strncpy(gBleSvcTag, t.tag, sizeof(gBleSvcTag) - 1);
       return true;
     }
   }
@@ -1215,8 +1246,10 @@ bool bindVgateBleCharacteristics(NimBLEClient* client) {
         if (!foundW && (c->canWrite() || c->canWriteNoResponse())) foundW = c;
       }
       if (foundN && foundW && trySubscribeChr(foundN)) {
-        gChrNotify = foundN;
-        gChrWrite  = foundW;
+        gChrNotify    = foundN;
+        gChrWrite     = foundW;
+        gBleWriteResp = foundW->canWrite();
+        snprintf(gBleSvcTag, sizeof(gBleSvcTag), "%.8s", su.c_str());
         return true;
       }
     }
@@ -2667,12 +2700,21 @@ void drawDiagScreen(const ObdData& d) {
   snprintf(cBuf, sizeof(cBuf), "5B:%.12s | 80C:%d", d.diag5B, d.diagCellCount);
   row("EXT:", cBuf, d.hasStdSoc ? COL_GREEN : COL_TEXT_DIM);
 
-  const char* mStr = (gCustomEcuMode == 0) ? "M0:FC" : (gCustomEcuMode == 1 ? "M1:AUTO" : "M2:LITE");
+  const char* mStr = (gCustomEcuMode == 0) ? "M0" : (gCustomEcuMode == 1 ? "M1" : "M2");
   char linkBuf[44];
+#ifdef USE_BLE_OBD
+  snprintf(linkBuf, sizeof(linkBuf), "%s RX:%lu W%d >:%s %s",
+           gBleSvcTag,
+           (unsigned long)gBleRxBytes,
+           gBleWriteResp ? 1 : 0,
+           gElmSawPrompt ? "Y" : "N",
+           mStr);
+#else
   snprintf(linkBuf, sizeof(linkBuf), "EOL:%s | >:%s | %s",
            (gElmEol[1] == '\n') ? "CRLF" : "CR",
            gElmSawPrompt ? "Y" : "N",
            mStr);
+#endif
   row("LINK:", linkBuf, gElmSawPrompt ? COL_GREEN : COL_RED);
 
   tft.setTextDatum(BC_DATUM);
