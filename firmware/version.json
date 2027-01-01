@@ -1,7 +1,7 @@
 {
-  "version": "4.2.3",
+  "version": "4.3.0",
   "released": "2027-01-01",
-  "notes": "Fix ELM327 v2.1 command desync (500ms AT timeout + ATAL), add 3-tier BMU fallback (Full/AutoFC/ATSH-only + 1st-frame SOC), and add Standard OBD-II 015B EV SOC/Range fallback",
+  "notes": "Add native NimBLE Bluetooth 4.0 BLE client for Vgate iCar Pro BLE 4.0 (IOS-Vlink / 0x18F0 / 0xFFF0 / 0xFFE0 / E7810A71 / dynamic GATT) with 185-byte MTU for full Outlander PHEV BMU/80-cell/S-AWC data",
   "files": {
     "cyd_ili9341": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd_ili9341_ota.bin",
     "cyd2usb_st7789": "https://raw.githubusercontent.com/nisitmatrixsoft/cyd-obd2-dashboard/main/firmware/obd2_cyd2usb_st7789_ota.bin"

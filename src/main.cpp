@@ -2,7 +2,11 @@
 #include <SPI.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
+#ifdef USE_BLE_OBD
+#include <NimBLEDevice.h>
+#else
 #include <BluetoothSerial.h>
+#endif
 #include <Preferences.h>
 #include <math.h>
 #include "app_config.h"
@@ -185,7 +189,16 @@ TFT_eSprite radarSprite = TFT_eSprite(&tft);
 SPIClass touchSPI(VSPI);
 XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
 
+#ifdef USE_BLE_OBD
+NimBLEClient*               gBleClient = nullptr;
+NimBLERemoteCharacteristic* gChrWrite  = nullptr;
+NimBLERemoteCharacteristic* gChrNotify = nullptr;
+String                      gBleRxBuf;
+SemaphoreHandle_t           gBleRxMux  = nullptr;
+volatile bool               gBlePrompt = false;
+#else
 BluetoothSerial SerialBT;
+#endif
 Preferences prefs;
 AppConfig gCfg;
 
@@ -337,13 +350,114 @@ uint16_t awcModeColor(uint8_t mode) {
 }
 
 // ============================================================================
-// ELM327 Low-Level Command & Multi-Format ISO-TP Parser
+// ELM327 Low-Level Transport (BLE 4.0 NimBLE for Vgate iCar Pro OR BT Classic)
 // ============================================================================
+#ifdef USE_BLE_OBD
+void bleNotifyCallback(NimBLERemoteCharacteristic* chr, uint8_t* data, size_t len, bool isNotify) {
+  (void)chr; (void)isNotify;
+  if (!data || len == 0) return;
+  if (gBleRxMux && xSemaphoreTake(gBleRxMux, pdMS_TO_TICKS(50)) == pdTRUE) {
+    for (size_t i = 0; i < len; i++) {
+      char c = (char)data[i];
+      if (c == '>') {
+        gBlePrompt = true;
+      } else if (c != '\0') {
+        gBleRxBuf += c;
+      }
+    }
+    xSemaphoreGive(gBleRxMux);
+  }
+}
+
+bool obdTransportBegin() {
+  if (!gBleRxMux) gBleRxMux = xSemaphoreCreateMutex();
+  NimBLEDevice::init("CYD-OUTLANDER");
+  NimBLEDevice::setMTU(185);
+  NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+  return (gBleRxMux != nullptr);
+}
+
+bool obdTransportConnected() {
+  return gBleClient && gBleClient->isConnected() && gChrWrite != nullptr;
+}
+
+void obdTransportDisconnect() {
+  if (gBleClient && gBleClient->isConnected()) {
+    gBleClient->disconnect();
+  }
+  gChrWrite = nullptr;
+  gChrNotify = nullptr;
+}
+
+void obdTransportDrain() {
+  if (gBleRxMux && xSemaphoreTake(gBleRxMux, pdMS_TO_TICKS(50)) == pdTRUE) {
+    gBleRxBuf = "";
+    gBlePrompt = false;
+    xSemaphoreGive(gBleRxMux);
+  }
+}
+
+bool obdTransportWriteRaw(const uint8_t* data, size_t len) {
+  if (!obdTransportConnected() || !data || len == 0) return false;
+  bool preferResp = !gChrWrite->canWriteNoResponse();
+  if (gChrWrite->writeValue(data, len, preferResp)) return true;
+  return gChrWrite->writeValue(data, len, !preferResp);
+}
+
 String sendElmCommand(const char* cmd, uint32_t timeoutMs = 1000, bool* outGotPrompt = nullptr) {
   if (outGotPrompt) *outGotPrompt = false;
-  while (SerialBT.available()) {
-    SerialBT.read();
+  if (!obdTransportConnected()) return "";
+
+  obdTransportDrain();
+
+  char txBuf[48];
+  int txLen = snprintf(txBuf, sizeof(txBuf), "%s%s", cmd, gElmEol);
+  if (txLen <= 0) return "";
+  if (txLen >= (int)sizeof(txBuf)) txLen = (int)sizeof(txBuf) - 1;
+  if (!obdTransportWriteRaw((const uint8_t*)txBuf, (size_t)txLen)) return "";
+
+  uint32_t start = millis();
+  while (!gBlePrompt && (millis() - start < timeoutMs)) {
+    if (!obdTransportConnected()) return "";
+    vTaskDelay(pdMS_TO_TICKS(5));
   }
+
+  String resp;
+  if (gBleRxMux && xSemaphoreTake(gBleRxMux, pdMS_TO_TICKS(100)) == pdTRUE) {
+    resp = gBleRxBuf;
+    if (gBlePrompt) {
+      gElmSawPrompt = true;
+      if (outGotPrompt) *outGotPrompt = true;
+    }
+    xSemaphoreGive(gBleRxMux);
+  }
+  return resp;
+}
+#else
+bool obdTransportBegin() {
+  return SerialBT.begin("CYD-OUTLANDER", true);
+}
+
+bool obdTransportConnected() {
+  return SerialBT.connected();
+}
+
+void obdTransportDisconnect() {
+  if (SerialBT.connected()) SerialBT.disconnect();
+}
+
+void obdTransportDrain() {
+  while (SerialBT.available()) SerialBT.read();
+}
+
+bool obdTransportWriteRaw(const uint8_t* data, size_t len) {
+  if (!SerialBT.connected() || !data || len == 0) return false;
+  return SerialBT.write(data, len) == len;
+}
+
+String sendElmCommand(const char* cmd, uint32_t timeoutMs = 1000, bool* outGotPrompt = nullptr) {
+  if (outGotPrompt) *outGotPrompt = false;
+  obdTransportDrain();
   char txBuf[48];
   int txLen = snprintf(txBuf, sizeof(txBuf), "%s%s", cmd, gElmEol);
   if (txLen > 0) {
@@ -370,6 +484,7 @@ String sendElmCommand(const char* cmd, uint32_t timeoutMs = 1000, bool* outGotPr
   }
   return resp;
 }
+#endif
 
 int hexNibble(char c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -918,32 +1033,32 @@ bool initElm327Outlander() {
   gElmEol = "\r";
   gElmSawPrompt = false;
 
-  // Give SPP link time to settle and wake up ELM327
+  // Give link time to settle and wake up ELM327 / Vgate
   vTaskDelay(pdMS_TO_TICKS(250));
-  while (SerialBT.available()) SerialBT.read();
-  SerialBT.write((const uint8_t*)"\r\n", 2);
+  obdTransportDrain();
+  obdTransportWriteRaw((const uint8_t*)"\r\n", 2);
   vTaskDelay(pdMS_TO_TICKS(150));
-  while (SerialBT.available()) SerialBT.read();
+  obdTransportDrain();
 
-  // Auto-detect EOL: standard ELM327 uses \r, some cheap BT clones require \r\n
+  // Auto-detect EOL: standard ELM327/Vgate uses \r, some cheap clones require \r\n
   bool gotPrompt = false;
   String probeAti = sendElmCommand("ATI", 900, &gotPrompt);
   if (!gotPrompt && !hasRealElmReply(probeAti, "ATI")) {
     gElmEol = "\r\n";
-    SerialBT.write((const uint8_t*)"\r\n", 2);
+    obdTransportWriteRaw((const uint8_t*)"\r\n", 2);
     vTaskDelay(pdMS_TO_TICKS(250));
-    while (SerialBT.available()) SerialBT.read();
+    obdTransportDrain();
     probeAti = sendElmCommand("ATI", 1100, &gotPrompt);
   }
 
   bool gotZ = false;
   String r = sendElmCommand("ATZ", 2500, &gotZ);
   vTaskDelay(pdMS_TO_TICKS(250));
-  while (SerialBT.available()) SerialBT.read();
+  obdTransportDrain();
   if (!gotZ && !hasRealElmReply(r, "ATZ")) {
     r = sendElmCommand("ATZ", 2500, &gotZ);
     vTaskDelay(pdMS_TO_TICKS(200));
-    while (SerialBT.available()) SerialBT.read();
+    obdTransportDrain();
   }
 
   sendElmCommand("ATE0", 600);
@@ -974,7 +1089,7 @@ bool initElm327Outlander() {
   }
   saveDiagField(gObd.diagStd, sizeof(gObd.diagStd), probe, "0100");
   vTaskDelay(pdMS_TO_TICKS(60));
-  while (SerialBT.available()) SerialBT.read();
+  obdTransportDrain();
 
   String dp = sendElmCommand("ATDP", 1000);
   saveDiagField(gObd.diagProto, sizeof(gObd.diagProto), dp, "ATDP");
@@ -1004,11 +1119,13 @@ bool initElm327Outlander() {
     if (gBadInitCount >= 2) {
       prefs.remove("bt_mac");
       prefs.remove("bt_name");
+      prefs.remove("ble_mac");
+      prefs.remove("ble_type");
       gBadInitCount = 0;
     }
   }
 
-  return SerialBT.connected();
+  return obdTransportConnected();
 }
 
 bool parseMacString(const String& s, uint8_t out[6]) {
@@ -1031,6 +1148,161 @@ bool isLikelyElmName(const String& name) {
          up.indexOf("KONNWEI") >= 0 || up.indexOf("AUTEL") >= 0;
 }
 
+#ifdef USE_BLE_OBD
+bool trySubscribeChr(NimBLERemoteCharacteristic* cN) {
+  if (!cN) return false;
+  if (cN->canNotify() && cN->subscribe(true, bleNotifyCallback)) return true;
+  if (cN->canIndicate() && cN->subscribe(false, bleNotifyCallback)) return true;
+  return false;
+}
+
+bool bindVgateBleCharacteristics(NimBLEClient* client) {
+  // 1. Known 16-bit Vgate iCar Pro BLE 4.0 / ELM327 BLE triplets
+  struct Uuid16Triplet { uint16_t svc; uint16_t rxNotify; uint16_t txWrite; };
+  const Uuid16Triplet table16[] = {
+    {0x18F0, 0x2AF0, 0x2AF1}, // Vgate iCar Pro BLE 4.0 / 2S / vLinker (primary)
+    {0xFFF0, 0xFFF1, 0xFFF2}, // Generic ELM327 BLE / Vgate alt
+    {0xFFE0, 0xFFE1, 0xFFE1}  // HM-10 / Viecar / Vgate alt
+  };
+  for (const auto& t : table16) {
+    NimBLERemoteService* svc = client->getService(NimBLEUUID(t.svc));
+    if (!svc) continue;
+    NimBLERemoteCharacteristic* cN = svc->getCharacteristic(NimBLEUUID(t.rxNotify));
+    NimBLERemoteCharacteristic* cW = svc->getCharacteristic(NimBLEUUID(t.txWrite));
+    if (cN && cW && trySubscribeChr(cN)) {
+      gChrNotify = cN;
+      gChrWrite  = cW;
+      return true;
+    }
+  }
+
+  // 2. Known 128-bit Vgate & Nordic UART Services
+  struct Uuid128Triplet { const char* svc; const char* rxNotify; const char* txWrite; };
+  const Uuid128Triplet table128[] = {
+    {"e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+     "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f",
+     "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f"},
+    {"6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+     "6e400003-b5a3-f393-e0a9-e50e24dcca9e",
+     "6e400002-b5a3-f393-e0a9-e50e24dcca9e"}
+  };
+  for (const auto& t : table128) {
+    NimBLERemoteService* svc = client->getService(NimBLEUUID(t.svc));
+    if (!svc) continue;
+    NimBLERemoteCharacteristic* cN = svc->getCharacteristic(NimBLEUUID(t.rxNotify));
+    NimBLERemoteCharacteristic* cW = svc->getCharacteristic(NimBLEUUID(t.txWrite));
+    if (cN && cW && trySubscribeChr(cN)) {
+      gChrNotify = cN;
+      gChrWrite  = cW;
+      return true;
+    }
+  }
+
+  // 3. Dynamic Generic GATT Fallback: find any custom service with Notify/Indicate + Write
+  std::vector<NimBLERemoteService*>* svcs = client->getServices(true);
+  if (svcs) {
+    for (NimBLERemoteService* svc : *svcs) {
+      if (!svc) continue;
+      std::string su = svc->getUUID().toString();
+      if (su == "0x1800" || su == "0x1801" || su == "0x180a") continue;
+      std::vector<NimBLERemoteCharacteristic*>* chrs = svc->getCharacteristics(true);
+      if (!chrs) continue;
+      NimBLERemoteCharacteristic* foundN = nullptr;
+      NimBLERemoteCharacteristic* foundW = nullptr;
+      for (NimBLERemoteCharacteristic* c : *chrs) {
+        if (!c) continue;
+        if (!foundN && (c->canNotify() || c->canIndicate())) foundN = c;
+        if (!foundW && (c->canWrite() || c->canWriteNoResponse())) foundW = c;
+      }
+      if (foundN && foundW && trySubscribeChr(foundN)) {
+        gChrNotify = foundN;
+        gChrWrite  = foundW;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool isLikelyBleObd(const String& name, NimBLEAdvertisedDevice* dev) {
+  if (gCfg.btTarget.length() > 0) {
+    String tgt = gCfg.btTarget; tgt.toUpperCase();
+    String nm = name; nm.toUpperCase();
+    String addr = String(dev->getAddress().toString().c_str()); addr.toUpperCase();
+    if (nm.indexOf(tgt) >= 0 || addr == tgt) return true;
+  }
+  if (dev->isAdvertisingService(NimBLEUUID((uint16_t)0x18F0)) ||
+      dev->isAdvertisingService(NimBLEUUID((uint16_t)0xFFF0)) ||
+      dev->isAdvertisingService(NimBLEUUID((uint16_t)0xFFE0)) ||
+      dev->isAdvertisingService(NimBLEUUID("e7810a71-73ae-499d-8c15-faa9aef0c3f2"))) {
+    return true;
+  }
+  return isLikelyElmName(name);
+}
+
+bool connectToElm327() {
+  gConnectedSaved = false;
+  if (!gBleClient) {
+    gBleClient = NimBLEDevice::createClient();
+    gBleClient->setConnectTimeout(6);
+  }
+  if (obdTransportConnected()) return true;
+
+  // 1. Try previously saved BLE address first (instant reconnect!)
+  String savedAddr = prefs.getString("ble_mac", "");
+  uint8_t savedType = prefs.getUChar("ble_type", 0);
+  if (savedAddr.length() >= 17 && gCfg.btTarget.length() == 0) {
+    setBtStatus(BT_CONNECTING, "CONN SAVED BLE...");
+    NimBLEAddress addr(savedAddr.c_str(), savedType);
+    if (gBleClient->connect(addr)) {
+      if (bindVgateBleCharacteristics(gBleClient)) {
+        gConnectedSaved = true;
+        String savedName = prefs.getString("bt_name", "Vgate BLE");
+        String lbl = "BLE:" + savedName;
+        setDiagBtName(lbl.c_str());
+        return true;
+      }
+      gBleClient->disconnect();
+    }
+  }
+
+  // 2. Active BLE 4.0 scan for Vgate iCar Pro (IOS-Vlink / 0x18F0 / 0xFFF0 / 0xFFE0)
+  setBtStatus(BT_SCANNING, "SCAN BLE VGATE...");
+  NimBLEScan* scan = NimBLEDevice::getScan();
+  scan->setActiveScan(true);
+  scan->setInterval(60);
+  scan->setWindow(45);
+  NimBLEScanResults results = scan->start(5, false);
+
+  int count = results.getCount();
+  for (int i = 0; i < count; i++) {
+    if (gDemoMode) { scan->clearResults(); return false; }
+    NimBLEAdvertisedDevice dev = results.getDevice(i);
+    String name = dev.getName().c_str();
+    if (!isLikelyBleObd(name, &dev)) continue;
+
+    String dispName = name.length() ? name : String(dev.getAddress().toString().c_str());
+    char msg[28];
+    snprintf(msg, sizeof(msg), "BLE %.18s", dispName.c_str());
+    setBtStatus(BT_CONNECTING, msg);
+
+    if (gBleClient->connect(&dev)) {
+      if (bindVgateBleCharacteristics(gBleClient)) {
+        prefs.putString("ble_mac", dev.getAddress().toString().c_str());
+        prefs.putUChar("ble_type", dev.getAddress().getType());
+        prefs.putString("bt_name", dispName);
+        String lbl = "BLE:" + dispName;
+        setDiagBtName(lbl.c_str());
+        scan->clearResults();
+        return true;
+      }
+      gBleClient->disconnect();
+    }
+  }
+  scan->clearResults();
+  return false;
+}
+#else
 bool connectToElm327() {
   const char* pin = gCfg.btPin.length() ? gCfg.btPin.c_str() : "1234";
   gConnectedSaved = false;
@@ -1112,7 +1384,7 @@ bool connectToElm327() {
     }
   }
 
-  const char* commonNames[] = {"OBDII", "ELM327", "OBD-II", "V-LINK"};
+  const char* commonNames[] = {"Android-Vlink", "OBDII", "ELM327", "V-LINK"};
   for (const char* target : commonNames) {
     if (gDemoMode) return false;
     char msg[28];
@@ -1126,6 +1398,7 @@ bool connectToElm327() {
   }
   return false;
 }
+#endif
 
 // ============================================================================
 // Core 0 Task: Page-Aware Smart Polling (fast refresh without choking ELM327)
@@ -1140,7 +1413,7 @@ void obdTask(void* pvParameters) {
   uint32_t lastMotMs = 0;
   uint32_t lastClusterMs = 0;
 
-  if (!SerialBT.begin("CYD-OUTLANDER", true)) {
+  if (!obdTransportBegin()) {
     setBtStatus(BT_ERROR, "BT INIT FAIL");
     vTaskDelete(nullptr);
     return;
@@ -1148,7 +1421,7 @@ void obdTask(void* pvParameters) {
 
   for (;;) {
     if (gDemoMode) {
-      if (SerialBT.connected()) SerialBT.disconnect();
+      if (obdTransportConnected()) obdTransportDisconnect();
       setBtStatus(BT_IDLE, "DEMO PHEV");
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
@@ -1156,26 +1429,28 @@ void obdTask(void* pvParameters) {
 
     if (gForceReconnect) {
       gForceReconnect = false;
-      if (SerialBT.connected()) SerialBT.disconnect();
+      if (obdTransportConnected()) obdTransportDisconnect();
       prefs.remove("bt_mac");
       prefs.remove("bt_name");
+      prefs.remove("ble_mac");
+      prefs.remove("ble_type");
       setDiagBtName("-");
       gBadInitCount = 0;
       vTaskDelay(pdMS_TO_TICKS(300));
     }
 
-    if (!SerialBT.connected()) {
+    if (!obdTransportConnected()) {
       if (connectToElm327()) {
         if (initElm327Outlander()) {
           noEcuCount = 0;
           lastBmuMs = millis();
           setBtStatus(BT_NO_ECU, "BT OK/WAIT ECU");
         } else {
-          SerialBT.disconnect();
+          obdTransportDisconnect();
           setBtStatus(BT_ERROR, "ELM RETRY...");
         }
       } else {
-        setBtStatus(BT_ERROR, "NO ELM327");
+        setBtStatus(BT_ERROR, "NO VGATE/ELM");
         vTaskDelay(pdMS_TO_TICKS(2500));
       }
       continue;
@@ -1291,7 +1566,7 @@ void obdTask(void* pvParameters) {
       noEcuCount++;
       if (noEcuCount >= 4)  setBtStatus(BT_NO_ECU, "BT OK/NO ECU");
       if (noEcuCount >= 26) {
-        SerialBT.disconnect();
+        obdTransportDisconnect();
         noEcuCount = 0;
       }
     }
@@ -2580,7 +2855,11 @@ void setup() {
   tft.setTextColor(COL_CYAN, COL_BG);
   tft.drawString("OUTLANDER PHEV", 160, 106, 4);
   tft.setTextColor(COL_TEXT_DIM, COL_BG);
-  tft.drawString("Thailand GG3W 2.4L (v" FW_VERSION " WEB)", 160, 138, 2);
+#ifdef USE_BLE_OBD
+  tft.drawString("Thailand GG3W 2.4L (v" FW_VERSION " BLE)", 160, 138, 2);
+#else
+  tft.drawString("Thailand GG3W 2.4L (v" FW_VERSION " BT)", 160, 138, 2);
+#endif
   tft.setTextColor(COL_GREEN, COL_BG);
   tft.drawString("DRIVE | BATT | DETAIL | 80C | S-AWC", 160, 168, 1);
   delay(1500);

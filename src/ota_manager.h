@@ -629,11 +629,16 @@ static void runOtaBootMode(TFT_eSPI& tft, XPT2046_Touchscreen& ts, Preferences& 
     gServer.send(303);
   });
 
-  // Clear saved ELM327 MAC
+  // Clear saved ELM327 / Vgate BLE MAC
   gServer.on("/clear_bt", HTTP_POST, []() {
-    if (gMainPrefs) gMainPrefs->remove("bt_mac");
+    if (gMainPrefs) {
+      gMainPrefs->remove("bt_mac");
+      gMainPrefs->remove("bt_name");
+      gMainPrefs->remove("ble_mac");
+      gMainPrefs->remove("ble_type");
+    }
     gActiveTab = "cfg";
-    gLastMsg = "Saved ELM327 MAC cleared";
+    gLastMsg = "Saved ELM327/BLE MAC cleared";
     drawOtaPortalScreen(gLastMsg, C_AMBER);
     gServer.sendHeader("Location", "/");
     gServer.send(303);
